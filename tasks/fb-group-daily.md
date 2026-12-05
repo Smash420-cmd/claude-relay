@@ -24,11 +24,16 @@ into NOTES.md as the RULES STAMP.
 
 `mcp__claude-in-chrome__list_connected_browsers` → select the entry with
 `osPlatform: "Windows"` **and** `isLocal: true` (`select_browser` with its deviceId).
-Patrick chose that browser for these jobs on 2026-08-03. Never the Mac, never a fallback.
+Patrick chose that browser for these jobs on 2026-08-03. Never the Mac; the only fallback is the R2 one below.
 If there's no Windows/local entry, start the desk Chrome from PowerShell
 (`Start-Process chrome.exe -ArgumentList '--profile-directory="Profile 1"'`), wait 30 s,
-list again, up to 3 tries; still missing → fail per the playbook. Name the selected
-browser and the full list in your report.
+list again, up to 3 tries. Still missing → **fallback, same Windows PC** (Oracle 24046, after
+5 Dec's miss: 38 chrome processes, no Windows entry, row 2784): load the R2 browser
+(`ToolSearch` `select:mcp__r2-browser__browser_open,mcp__r2-browser__browser_read,mcp__r2-browser__browser_click,mcp__r2-browser__browser_type,mcp__r2-browser__browser_upload,mcp__r2-browser__browser_screenshot,mcp__r2-browser__browser_stop`)
+and open the group with `profile: "facebook"` (Patrick's signed-in profile). Do the same steps
+with those tools: `browser_read` for `find`/`read_page`, `browser_upload` for `file_upload`.
+Still never the Mac. No facebook profile, or it lands on a sign-in page → fail per the playbook.
+Name the browser you used (Chrome deviceId or "R2 facebook") and the full list in your report.
 
 ## Read first, follow exactly
 
@@ -69,7 +74,9 @@ permalink; `tabs: opened N, closed N` (or `ORPHANED TAB: <url> - close it by han
 
 ## Failure
 
-Per the playbook: close the tab, `DATE | G-FAIL | <reason>`, one alert card, no retry loop:
+Per the playbook: close the tab, `DATE | G-FAIL | <reason>`, one alert card, no retry loop.
+A missed day stays missed: no draft for it (Oracle 24046).
+The alert card:
 
     node C:/Users/pmdse/Projects/relay/scripts/interlinked.js send \
       --type alert --title "FB group post failed" \
