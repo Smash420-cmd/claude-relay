@@ -40,7 +40,7 @@ takes effect on the next run with no rescheduling.
 | `gmail-hygiene-monthly.md` | Gmail hygiene, 4-week buffer | every 4 weeks |
 | `tripfamy-daily-stories.md` | Tripfamy stories, 2 a run, Mon-Fri (weekend runs exit at once) | daily 20:00 |
 | `tripfamy-nightly-qa-retired.md` | RETIRED, see weekly spot check (task cancelled) | none |
-| `tripfamy-roster-weekly.md` | Tripfamy writer pool (paused) | weekly |
+| `tripfamy-roster-weekly.md` | Tripfamy writer pool | Tue 14:00 |
 | `tripfamy-weekly-spotcheck.md` | Tripfamy weekly spot check + dead images | Sun 10:00 |
 | `tripfamy-story-of-week.md` | Tripfamy Story of the Week (paused while engagement is hidden) | weekly |
 | `hidden-examiner-weekly.md` | Find-me-harness exam run | weekly |
