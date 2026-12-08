@@ -38,7 +38,9 @@ so; it binds every writer and the editor).
    no AI wording)
 3b. **SUBEDIT** — `card_title` ≤ 6 words / 40 chars — the insert REQUIRES it
 4. **GATE** — reader-sim run by a separate, fresh subagent: never your own read and
-   never the editor. Max 3 attempts, then skip
+   never the editor. Max 3 attempts, then skip. A fail that is only a bad caption,
+   phrase or sentence is NOT a reason to drop the story: rewrite that line and have it
+   checked again (EDITORIAL_PIPELINE box 4, "Line fix")
 4a. **EDITOR** — fresh `model: "opus"` subagent; it fixes every problem it
    lists itself (no hand-back to the writer), views every figure against its
    text and the country (photo pass), then re-reads until a pass finds
@@ -93,7 +95,10 @@ N1. `node scripts/news.mjs find 72` lists filtered items from the vetted outlets
     with no date do not count. Nothing fits = skip news and say so in NOTES.md (no card). Never use Google
     News, the Guardian or a paywalled outlet.
 N2. `node scripts/news.mjs page <url>` for each source: exit 1 (a wall, an error) =
-    drop that source. Fewer than 2 left = choose another event.
+    drop that source. Only one outlet left for a good event? The second source may be
+    the official announcement on the website of the airline, airport, operator or
+    tourism board the news is about (web search for it, then run `page` on it; same
+    rules). Fewer than 2 left = choose another event.
 N3. facts.json: `{claim, source_url, quote}` per fact, the quote copied exactly from
     the page text. No quote, no claim.
 N4. Hero: `photos <query>` as in box 2 (our licensed pool), never the source's image.
