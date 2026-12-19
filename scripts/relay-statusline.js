@@ -4,8 +4,8 @@
 //
 // Claude Code (v2.1.80+) pipes a JSON payload to the configured statusLine script's stdin after
 // every turn — including a `rate_limits` field with the live 5-hour and 7-day windows. This script
-// captures that to ~/.relay/usage.json (where the Relay app reads it) and prints a compact status
-// line. Authoritative usage, locally, no credentials.
+// saves the latest limits in ~/.relay/usage.json and a separate usage.a.json or usage.b.json
+// for each configuration directory. The status line works even when the cache is unavailable.
 //
 // Install — add to ~/.claude/settings.json:
 //   { "statusLine": { "type": "command", "command": "node \"<abs path>/scripts/relay-statusline.js\"" } }
@@ -22,18 +22,29 @@ process.stdin.on('end', () => {
   const rl = data && data.rate_limits
 
   if (rl) {
+    const config = path.win32.basename(path.win32.normalize(process.env.CLAUDE_CONFIG_DIR || ''))
+    const slot = (process.platform === 'win32' ? config.toLowerCase() : config) === '.claude-b' ? 'b' : 'a'
+    const reading = JSON.stringify({ capturedAt: Math.floor(Date.now() / 1000), slot, rate_limits: rl })
+    const dir = path.join(os.homedir(), '.relay')
     try {
-      const dir = path.join(os.homedir(), '.relay')
       fs.mkdirSync(dir, { recursive: true })
-      const tmp = path.join(dir, 'usage.json.tmp')
-      const out = path.join(dir, 'usage.json')
-      fs.writeFileSync(tmp, JSON.stringify({ capturedAt: Math.floor(Date.now() / 1000), rate_limits: rl }))
-      fs.renameSync(tmp, out)
+      saveReading(path.join(dir, 'usage.' + slot + '.json'), reading)
+      saveReading(path.join(dir, 'usage.json'), reading)
     } catch {}
   }
 
   process.stdout.write(statusLine(data, rl))
 })
+
+function saveReading(file, reading) {
+  const tmp = file + '.' + process.pid + '.tmp'
+  try {
+    fs.writeFileSync(tmp, reading)
+    fs.renameSync(tmp, file)
+  } catch {
+    try { fs.unlinkSync(tmp) } catch {}
+  }
+}
 
 // keep the status line useful — show both windows; fall back gracefully on older Claude Code
 function statusLine(data, rl) {

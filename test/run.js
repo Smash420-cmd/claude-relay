@@ -575,6 +575,59 @@ try { fs.rmSync(SANDBOX, { recursive: true, force: true }) } catch {}
       assert.strictEqual(run({ five_hour: { used_percentage: 5, resets_at: 1 }, seven_day: { used_percentage: 72, resets_at: 1 } }), '5h 5% · 7d 72%')
       fs.rmSync(path.join(home, '.relay'), { recursive: true, force: true })
     })
+    check('statusline bridge keeps independent slot readings and the shared latest reading', () => {
+      const dir = path.join(home, '.relay')
+      const read = file => JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'))
+      const run = (config, pct) => {
+        const env = { ...process.env, HOME: home, USERPROFILE: home }
+        if (config) env.CLAUDE_CONFIG_DIR = config
+        else delete env.CLAUDE_CONFIG_DIR
+        const rate_limits = pct == null ? undefined : { seven_day: { used_percentage: pct, resets_at: 2000000000 } }
+        const result = require('child_process').spawnSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'relay-statusline.js')], {
+          input: JSON.stringify({ rate_limits, session_id: 'private', model: { display_name: 'Example' } }), encoding: 'utf8', env })
+        assert.strictEqual(result.status, 0)
+        assert.strictEqual(result.stdout, rate_limits ? '7d ' + pct + '%  ·  Example' : 'Example')
+        return rate_limits
+      }
+      try {
+        const first = run(null, 0)
+        const second = run('C:\\example\\.claude-b\\', 72)
+        const a = read('usage.a.json')
+        const b = read('usage.b.json')
+        assert.deepStrictEqual(a.rate_limits, first)
+        assert.deepStrictEqual(b.rate_limits, second)
+        assert.deepStrictEqual(read('usage.json'), b)
+        assert.ok(Number.isInteger(b.capturedAt))
+        assert.deepStrictEqual(Object.keys(b).sort(), ['capturedAt', 'rate_limits', 'slot'])
+        assert.strictEqual(b.slot, 'b')
+        run('/home/example/.claude-b-backup', 33)
+        assert.strictEqual(read('usage.json').slot, 'a')
+        assert.deepStrictEqual(read('usage.b.json'), b)
+        run('/home/example/.claude-b/', 41)
+        assert.strictEqual(read('usage.b.json').rate_limits.seven_day.used_percentage, 41)
+        run('/home/example/.claude-b/.', 42)
+        const latest = read('usage.b.json')
+        assert.strictEqual(latest.rate_limits.seven_day.used_percentage, 42)
+        run('/home/example/.claude-b')
+        assert.deepStrictEqual(read('usage.json'), latest)
+        assert.deepStrictEqual(read('usage.b.json'), latest)
+        run('/home/example/.CLAUDE-B', 43)
+        assert.strictEqual(read('usage.json').slot, process.platform === 'win32' ? 'b' : 'a')
+
+        // Failure to replace one destination must not block the other.
+        const block = file => {
+          fs.unlinkSync(path.join(dir, file))
+          fs.mkdirSync(path.join(dir, file))
+        }
+        block('usage.b.json')
+        run('.claude-b', 44)
+        assert.strictEqual(read('usage.json').rate_limits.seven_day.used_percentage, 44)
+        block('usage.json')
+        run(null, 45)
+        assert.strictEqual(read('usage.a.json').rate_limits.seven_day.used_percentage, 45)
+        assert.ok(!fs.readdirSync(dir).some(file => file.endsWith('.tmp')))
+      } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+    })
     check('collectTurns: a transcript that shrinks is read afresh', () => {
       fs.writeFileSync(file, turn(3, 'rewritten', 1) + '\n')
       const t = tracker.collectTurns(Date.now() - 3600e3).map(x => x.model)
