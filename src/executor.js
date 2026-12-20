@@ -83,7 +83,7 @@ const FALLBACK_NOTE = 'Note: this task was started by another AI agent that stop
   'Any partial work is in this directory — check git status and recent files, and continue from ' +
   'where it stopped rather than starting over.\n\nTask:\n'
 function fallbackFor(task, settings) {
-  if (settings.fallbackOnLimit === false || task.noFallback) return null // noFallback: task must stay on its provider
+  if (settings.fallbackOnLimit === false || task.noFallback || task.recovery === 'agent') return null
   const toCodex = !isCodexModel(task.model)
   if (toCodex && task.chrome) return null // Codex has no Chrome tools: a browser task waits for the Claude reset
   const model = toCodex ? settings.fallbackCodexModel : settings.fallbackClaudeModel
@@ -108,6 +108,7 @@ function resumeTaskFor(task, at, resumeCount, id, nowIso) {
     model: task.model || null,
     effort: task.effort || null,
     noFallback: !!task.noFallback,
+    recovery: task.recovery || 'inherit',
     chrome: !!task.chrome,
     schedule: { kind: 'once', at },
     status: 'scheduled',
@@ -293,10 +294,10 @@ function runTask(task, opts = {}) {
       // Deterministic: the session we pinned (fresh) or continued (resume). A forked resume
       // writes to a NEW id only the heuristic can find. Last resort otherwise — so the
       // resume chain stays on the originating session.
-      const resultSessionId = assignSessionId
-        || (codex ? codexSessionId || task.sessionId : null)
-        || (task.forkSession ? findResultSession(taskStartMs) : task.sessionId)
-        || findResultSession(taskStartMs)
+      // A missing Codex header must never attach an unrelated Claude conversation.
+      const resultSessionId = codex
+        ? codexSessionId || (task.mode === 'resume-full' ? task.sessionId : null)
+        : assignSessionId || (!task.forkSession && task.sessionId) || findResultSession(taskStartMs)
       if (!logStream.writableEnded) {
         logStream.write(`\n\n[exit ${code}] status=${status}${limit.resetHint ? ` resetHint=${limit.resetHint}` : ''}\n`)
         if (resultSessionId) logStream.write(`# session: ${resultSessionId}\n`)

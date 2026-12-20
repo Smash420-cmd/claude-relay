@@ -159,7 +159,7 @@ function watchRelayDir() {
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 900, height: 700, minWidth: 660, minHeight: 480,
+    width: 1060, height: 770, minWidth: 660, minHeight: 480,
     backgroundColor: '#0d1117',
     title: '/relay',
     autoHideMenuBar: true,
@@ -198,12 +198,12 @@ function createWindow() {
     const t = store.getTasks().find(x => x.id === taskId)
     if (!t) return
     const send = (action) => win.webContents.send('relay:ctx-action', taskId, action)
-    const canRunNow = t.status !== 'running'
+    const canRunNow = t.status !== 'running' && t.status !== 'paused'
     const canCancel = t.status === 'scheduled' || t.status === 'running'
     const canRetry  = ['failed','stopped','cancelled','interrupted'].includes(t.status)
     const canResume = ['stopped','failed','interrupted'].includes(t.status)
     Menu.buildFromTemplate([
-      { label: 'Edit',                             click: () => send('edit') },
+      { label: 'Edit', enabled: t.status !== 'running', click: () => send('edit') },
       { type: 'separator' },
       ...(canRunNow ? [{ label: 'Run now',         click: () => send('run') }]    : []),
       ...(canResume ? [{ label: 'Resume at reset', click: () => send('resume') }] : []),
@@ -220,8 +220,19 @@ function createWindow() {
   })
 }
 
+function historyPatch(task, outcome, model, startedAt) {
+  const entry = { at:startedAt || task.lastRunAt, outcome, model:model || task.model || null }
+  return { lastOutcome:outcome, history:[entry, ...(task.history || [])].slice(0,10) }
+}
+const inFlight = new Set()
 const LOGIN_RETRY_MS = 60000
 async function runDueTask(task, opts = {}) {
+  if (inFlight.has(task.id)) return false
+  inFlight.add(task.id)
+  try { return await dispatch(task, opts) }
+  finally { inFlight.delete(task.id) }
+}
+async function dispatch(task, opts) {
   const settings = store.getSettings()
   // Cost guard — "extended (paid) usage" off: don't AUTO-run a task while at/over the free session
   // limit (it would spend credits). Leave it scheduled; the scheduler retries each tick and it runs
@@ -237,23 +248,46 @@ async function runDueTask(task, opts = {}) {
       }
     } catch {}
   }
-  store.updateTask(task.id, { status: 'running', lastRunAt: new Date().toISOString() })
+  const startedAt = new Date().toISOString()
+  const claimed = store.updateTask(task.id, current => {
+    if (current.status !== task.status || ['paused','running'].includes(current.status)) return null
+    if (!opts.manual && (current.status !== 'scheduled' || scheduler.dueTime(current,settings) > Date.now())) return null
+    return { status:'running', lastRunAt:startedAt, lastIssue:null,
+      ...(executor.isCodexModel(current.model) ? { lastCodexRunAt:startedAt } : {}) }
+  })
+  if (!claimed) return false
+  task = { ...claimed }
+  const agentManaged = task.recovery === 'agent'
   notifyChange()
   // Interlinked live card (silent) — updated with the outcome when the run ends
   const ilCardId = await interlinked.taskStarted(task).catch(() => null)
+  function abandoned() {
+    if (store.getTask(task.id)?.status === 'running') return false
+    interlinked.taskFinished(ilCardId,task,{ status:'cancelled',exitCode:null,logPath:null }).catch(()=>{})
+    notifyChange()
+    return true
+  }
+  if (abandoned()) return
+  const rolling = task.mode === 'fresh' && !!task.rollSessionId
   // Session hygiene: rolling tasks resume their standing session while it's young enough
   task = hygiene.beforeRun(task)
   // Context matrix: recurring tasks get a persistent notes dir that outlives session rotation
   task = hygiene.injectContext(task)
-  // Missing-transcript fallback: a resume target's transcript can vanish between scheduling and
-  // firing (rolling rotation, ephemeral cleanup, manual deletion) — `claude --resume` on a gone id
-  // just dies with "No conversation found with session ID …" and strands the task as a failure.
-  // Fall back to a fresh session instead of hard-failing.
+  // A rolling job can rotate its own expired context. An explicit resume
+  // must never silently replay the original prompt without the conversation.
   // Codex sessions live in ~/.codex, not ~/.claude — these Claude-transcript checks would never find
   // them and silently turned every Codex resume into a fresh run (2026-10-02). Skip them for Codex.
   const codexTask = executor.isCodexModel(task.model)
   if (!codexTask && task.mode === 'resume-full' && task.sessionId && sessions.transcriptMtime(task.sessionId) == null) {
-    console.log(`[hygiene] resume target ${task.sessionId.slice(0, 8)}… has no transcript on disk — falling back to fresh`)
+    if (!rolling) {
+      const repeat = task.schedule?.kind === 'repeat'
+      store.updateTask(task.id, {...historyPatch(task,'failed',null,startedAt),
+        status:repeat ? 'scheduled' : 'failed', lastIssue:'missing-session', lastLogPath:null, lastExitCode:null,
+        ...(repeat ? {schedule:{...task.schedule,at:scheduler.nextRepeat(task.schedule).toISOString()}} : {})})
+      interlinked.taskFinished(ilCardId,task,{status:'failed',exitCode:null,logPath:null}).catch(()=>{})
+      notifyChange()
+      return
+    }
     task = { ...task, mode: 'fresh', sessionId: null, forkSession: false }
   }
   // Resume tasks MUST run in the session's own project dir (sessions are cwd-scoped), or
@@ -263,7 +297,7 @@ async function runDueTask(task, opts = {}) {
   // resuming there restores the conversation, which itself knows where its work is
   // (2026-07-11 psychgentic auto-resume failure — explicit-but-wrong projectPath).
   let cwd = task.projectPath || settings.defaultProjectPath || undefined
-  if (task.mode === 'resume-full' && task.sessionId) {
+  if (!codexTask && task.mode === 'resume-full' && task.sessionId) {
     cwd = sessions.findSessionCwd(task.sessionId) || cwd
   }
   // Resume-collision guard. `claude --resume <id>` on a session that's open in another
@@ -303,7 +337,7 @@ async function runDueTask(task, opts = {}) {
   // Silent-collision straggler net: the pre-check reads the registry, but a session can be
   // opened mid-run or leave a stale registry entry. The signature — a resume that failed
   // having printed NOTHING — never means a real work failure. One retry, forked.
-  if (!codexTask && task.mode === 'resume-full' && !task.forkSession && res.status === 'failed' && res.outputLen === 0) {
+  if (!agentManaged && !codexTask && task.mode === 'resume-full' && !task.forkSession && res.status === 'failed' && res.outputLen === 0) {
     const still = store.getTask(task.id)
     if (still && still.status !== 'cancelled') {
       console.log(`[collision] ${task.id}: silent resume failure — retrying with --fork-session`)
@@ -312,7 +346,7 @@ async function runDueTask(task, opts = {}) {
     }
   }
   // "Not logged in" (Oracle 13834): one retry after 60 s, then it fails as before. The failed run did nothing.
-  if (!codexTask && res.status === 'failed' && res.notLoggedIn) {
+  if (!agentManaged && !codexTask && res.status === 'failed' && res.notLoggedIn) {
     console.log(`[login] ${task.id}: "Not logged in": one retry in 60 s`)
     await new Promise((r) => setTimeout(r, LOGIN_RETRY_MS))
     // checked after the wait (Oracle review): a cancel or delete during the minute means no retry
@@ -355,6 +389,7 @@ async function runDueTask(task, opts = {}) {
   const codexRun = executor.isCodexModel(task.model)
   if (res.status === 'stopped' && (settings.autoResumeOnLimit || settings.fallbackOnLimit !== false) && !codexRun) {
     try { usage = await fetchClaudeUsage() } catch {}
+    if (abandoned()) return
     if (isLimitFalsePositive(usage)) {
       vetoed = true
       res = { ...res, status: res.exitCode === 0 ? 'succeeded' : 'failed' }
@@ -384,6 +419,7 @@ async function runDueTask(task, opts = {}) {
     // A Claude fallback's "stopped" is text-matched too — same usage-API veto as the main run.
     if (fbRes.status === 'stopped' && !executor.isCodexModel(fb.model)) {
       try { usage = await fetchClaudeUsage() } catch {}
+      if (abandoned()) return
       if (isLimitFalsePositive(usage)) fbRes = { ...fbRes, status: fbRes.exitCode === 0 ? 'succeeded' : 'failed' }
     }
     if (fbRes.status === 'stopped') {
@@ -398,18 +434,26 @@ async function runDueTask(task, opts = {}) {
   // succeeded: otherwise every other due Claude task would fail on Claude and run on Codex in turn.
   if (limitHit && !codexRun) {
     if (!usage) try { usage = await fetchClaudeUsage() } catch {}
+    if (abandoned()) return
     // Same veto as above for the path where it did not run (auto-resume and fallback both off): a
     // text match the usage API contradicts must not hold the queue. No usage data -> no reset -> no hold.
     if (!isLimitFalsePositive(usage)) holdQueueUntil(pickResetAt(usage))
   }
-  store.updateTask(task.id, {
+  const autoResume = !agentManaged && res.status === 'stopped' && settings.autoResumeOnLimit && !vetoed && (!codexRun || bothLimited)
+  if (autoResume && !usage) {
+    try { usage = await fetchClaudeUsage() } catch {}
+    if (abandoned()) return
+  }
+  const finished = store.updateTask(task.id, current => current.status !== 'running' ? null : ({
+    ...historyPatch(current,res.status,fallbackModel,startedAt),
     lastFallbackModel: fallbackModel,
     status: res.status,
     lastLogPath: res.logPath,
     lastExitCode: res.exitCode,
     resetHint: res.resetHint || null,
     resultSessionId: res.resultSessionId || null,
-  })
+  }))
+  if (!finished) { abandoned(); return }
   interlinked.taskFinished(ilCardId, task, res).catch(() => {})
   // Session hygiene: delete ephemeral transcripts, rotate rolling sessions
   try {
@@ -418,8 +462,7 @@ async function runDueTask(task, opts = {}) {
   } catch (e) { console.warn('[hygiene]', e.message) }
   // A Codex-only stop has no reset clock Relay can read, so it stays stopped — unless the Claude
   // fallback was limited too; then Claude's reset is when the retry (Codex, else Claude) can run.
-  if (res.status === 'stopped' && settings.autoResumeOnLimit && !vetoed && (!codexRun || bothLimited)) {
-    if (!usage) try { usage = await fetchClaudeUsage() } catch {}
+  if (autoResume) {
     if (res.resultSessionId && !task.sessionId) task = { ...task, sessionId: res.resultSessionId, mode: 'resume-full' }
     queueResume(task, pickResetAt(usage))
   }
@@ -428,10 +471,10 @@ async function runDueTask(task, opts = {}) {
   // Use the STORED schedule, not the closure copy — the user may have edited the interval mid-run.
   const sched = stored.schedule || {}
   if (sched.kind === 'repeat') {
-    store.updateTask(task.id, {
+    store.updateTask(task.id, current => current.status === res.status ? {
       status: 'scheduled',
       schedule: { ...sched, at: scheduler.nextRepeat(sched).toISOString() },
-    })
+    } : null)
   }
   notifyChange()
 }
@@ -543,6 +586,13 @@ ChatGPT login instead of Claude. Only pick one when the user asks for Codex/GPT 
 
 Codex runs ignore \`--chrome\`, and a Codex usage-limit stop is NOT auto-resumed (the reset clock
 Relay tracks is Claude's).
+
+For recurring work, schedule once with --every. Use --recovery agent if a separate
+supervisor owns retries. This prevents automatic fallback, login retry and limit
+continuations for this task. Keep the default for Relay-managed recovery.
+Use --key <unique-request-id> --json for submissions that might be retried. Reuse
+the same key and arguments after a lost reply. Verify with list --json. Never
+submit a new key just because a response was lost. A completed task still counts.
 
 Legacy, still accepted for tasks pinned to them: \`claude-opus-5\`, \`claude-fable-5\`, \`claude-opus-4-8\`,
 \`claude-opus-4-7\`, \`claude-opus-4-6\` (all capped at high), \`claude-sonnet-5\` (xhigh ok), \`claude-sonnet-4-6\`, \`claude-sonnet-4-5-20250929\` (no xhigh).
@@ -731,6 +781,24 @@ function writeRelayListenSkill() {
 `)
 }
 
+async function resolveSchedule(input, settings, previous) {
+  const schedule = { ...(input.schedule || {}) }
+  if (schedule.kind === 'at-next-reset' && !schedule.at) {
+    if (previous?.kind === schedule.kind && Date.parse(previous.at) > Date.now()) return { ...previous }
+    let usage
+    try { usage = await fetchClaudeUsage() } catch {}
+    schedule.at = usage && !usage.error && usage.sessionResetsAt > Date.now()
+      ? new Date(usage.sessionResetsAt).toISOString()
+      : scheduler.nextSessionReset(settings.sessionStartTime).toISOString()
+  }
+  return schedule
+}
+function queueChange(id, change) {
+  const updated = store.updateTask(id, task => inFlight.has(id) ? null : change(task))
+  notifyChange()
+  if (!updated) return { error:'This task changed or is running. Refresh and try again.' }
+}
+
 function registerIpc() {
   ipcMain.handle('relay:list', () => store.getTasks())
   ipcMain.handle('relay:usage', () => { try { return tracker.snapshot(store.getSettings()) } catch (e) { return { error: String(e && e.message) } } })
@@ -744,17 +812,7 @@ function registerIpc() {
 
   ipcMain.handle('relay:create', async (_e, input) => {
     const settings = store.getSettings()
-    const schedule = { ...(input.schedule || {}) }
-    if (schedule.kind === 'at-next-reset' && !schedule.at) {
-      let resetAt = null
-      try {
-        const usage = await fetchClaudeUsage()
-        if (!usage.error && usage.sessionResetsAt && usage.sessionResetsAt > Date.now()) {
-          resetAt = new Date(usage.sessionResetsAt).toISOString()
-        }
-      } catch {}
-      schedule.at = resetAt || scheduler.nextSessionReset(settings.sessionStartTime).toISOString()
-    }
+    const schedule = await resolveSchedule(input, settings)
     // Session hygiene defaults — mirrors the CLI: resumes keep their conversation,
     // one-offs are ephemeral (transcript deleted on success), repeats roll at ~4×
     // their cadence. Without this, UI-created tasks silently defaulted to 'keep'
@@ -776,6 +834,8 @@ function registerIpc() {
       model: input.model || null,
       effort: input.effort || null,
       chrome: !!input.chrome,
+      noFallback: !!input.noFallback,
+      recovery: input.recovery === 'agent' ? 'agent' : 'inherit',
       sessionPolicy,
       schedule,
       status: 'scheduled',
@@ -805,6 +865,7 @@ function registerIpc() {
   })
 
   ipcMain.handle('relay:retry', (_e, id) => {
+    if (inFlight.has(id) || !['cancelled','interrupted','stopped','failed'].includes(store.getTask(id)?.status)) return
     // Cancel any auto-created resume tasks for this task before re-arming the original
     for (const t of store.getTasks()) {
       if (t.resumeOf === id && t.status === 'scheduled') store.updateTask(t.id, { status: 'cancelled' })
@@ -812,12 +873,39 @@ function registerIpc() {
     store.updateTask(id, { status: 'scheduled' })
     notifyChange()
   })
-  ipcMain.handle('relay:update', (_e, id, patch) => { store.updateTask(id, patch); notifyChange() })
+  ipcMain.handle('relay:update', async (_e, id, patch) => {
+    const old = store.getTask(id)
+    if (!old || old.status === 'running' || inFlight.has(id)) return { error:'Task unavailable or running.' }
+    const schedule = patch.schedule ? await resolveSchedule(patch,store.getSettings(),old.schedule) : old.schedule
+    return queueChange(id, current => {
+      if (current.status !== old.status || current.lastRunAt !== old.lastRunAt ||
+          JSON.stringify(current.schedule) !== JSON.stringify(old.schedule)) return null
+      const next = { ...current, ...patch, schedule, status:current.status === 'paused' ? 'paused' : 'scheduled' }
+      if (next.mode !== 'fresh') next.sessionPolicy = 'keep'
+      if (next.projectPath !== current.projectPath || next.mode !== current.mode ||
+          next.sessionId !== current.sessionId || executor.isCodexModel(next.model) !== executor.isCodexModel(current.model)) {
+        Object.assign(next,{rollSessionId:null, rollSessionStartedAt:null, resultSessionId:null, forkSession:false})
+      }
+      return next
+    })
+  })
+  ipcMain.handle('relay:set-paused', (_e,id,paused) => queueChange(id, t => {
+    const next = { ...t }
+    return require('./scripts/relay').setPaused(next,paused) ? null : next
+  }))
+  ipcMain.handle('relay:skip-next', (_e,id,at) => queueChange(id,t => {
+    const s = t.schedule
+    if (t.status !== 'scheduled' || s?.kind !== 'repeat' || s.at !== at || !Number.isFinite(Date.parse(at))) return null
+    return { schedule:{ ...s, at:scheduler.nextRepeat(s,new Date(Math.max(Date.now(),Date.parse(at)))).toISOString() } }
+  }))
 
   ipcMain.handle('relay:run-now', async (_e, id) => {
     const t = store.getTask(id)
-    // Anything not currently running can be run now — matches the UI/context-menu button rule.
-    if (t && t.status !== 'running') {
+    if (!t || inFlight.has(id) || ['running','paused'].includes(t.status)) return {error:'Task unavailable, paused or already running.'}
+    if (t.schedule?.kind === 'repeat') {
+      store.addTask(require('./scripts/relay').runNowCopy(t))
+      notifyChange()
+    } else {
       await runDueTask(t, { manual: true }) // explicit run bypasses the extended-usage gate
     }
   })
@@ -832,7 +920,12 @@ function registerIpc() {
     // and holdQueueUntil pauses the rest of the queue until the same moment.
     let resetAt = null
     try { resetAt = pickResetAt(await fetchClaudeUsage()) } catch {}
-    queueResume(t, resetAt)
+    const current = store.getTask(id)
+    if (!current || current.status !== t.status || current.lastRunAt !== t.lastRunAt ||
+        !['failed','stopped','interrupted'].includes(current.status) ||
+        store.getTasks().some(x => x.resumeOf === id && ['scheduled','paused','running'].includes(x.status))) return
+    const sessionId = current.resultSessionId || current.sessionId
+    queueResume(sessionId ? { ...current,sessionId,mode:'resume-full' } : current, resetAt)
     notifyChange()
   })
 
@@ -982,11 +1075,11 @@ function cleanupOrphanedTasks() {
     // The interrupted run is not redone (it may have half-posted), so say so: a lost run must leave a trace.
     if (t.schedule && t.schedule.kind === 'repeat') {
       const next = scheduler.nextRepeat(t.schedule).toISOString()
-      store.updateTask(t.id, { status: 'scheduled', schedule: { ...t.schedule, at: next } })
+      store.updateTask(t.id, { ...historyPatch(t,'interrupted'), status:'scheduled', schedule:{ ...t.schedule,at:next } })
       startupLog(`orphan task=${t.id} was running when Relay stopped; run not redone, re-armed to ${next}`)
     } else {
       startupLog(`orphan task=${t.id} was running when Relay stopped; marked interrupted`)
-      store.updateTask(t.id, { status: 'interrupted' })
+      store.updateTask(t.id, { ...historyPatch(t,'interrupted'), status:'interrupted' })
     }
   }
 }

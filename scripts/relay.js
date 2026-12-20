@@ -66,7 +66,7 @@ function withLock(fn) {
       while (Date.now() < end) { /* wait */ }
     }
   }
-  return fn()
+  throw new Error('Queue busy. Retry with the same request key.')
 }
 
 // ── helpers ──
@@ -148,6 +148,10 @@ function parseFlags(argv) {
 // ── commands ──
 function cmdSchedule(f) {
   if (!f.prompt) { console.error('error: --prompt is required'); process.exit(1) }
+  if (f.recovery != null && !['agent','inherit'].includes(f.recovery)) throw new Error('Use --recovery agent or inherit')
+  if (f.key != null && (typeof f.key !== 'string' || !/^[\w.:-]{1,120}$/.test(f.key))) throw new Error('Use a short unique --key (letters, digits, _, ., : or -)')
+  const codex = /^(gpt-|codex-|o\d)/i.test(f.model || '')
+  if (codex && (f.resume === 'current' || f.session === 'current')) throw new Error('Use an explicit Codex session ID')
   const db = loadStore()
   let mode = f.mode || (f.resume ? 'resume-full' : 'fresh')
   let sessionId = null
@@ -156,12 +160,12 @@ function cmdSchedule(f) {
     if (!sessionId) { console.error('error: resume mode needs --resume <id|current>'); process.exit(1) }
   }
   let cwd = f.cwd || ''
-  if (mode !== 'fresh' && !cwd && sessionId) cwd = findSessionCwd(sessionId) || ''
+  if (!codex && mode !== 'fresh' && !cwd && sessionId) cwd = findSessionCwd(sessionId) || ''
   // --every "30m|4h|1d|1w" makes the task recurring; --at sets the first run (default: one interval from now)
   let repeat = null
   if (f.every) {
     const m = String(f.every).match(/^(\d+)\s*(m|h|d|w)$/i)
-    if (!m) { console.error('error: --every: use e.g. 30m, 4h, 1d, 1w'); process.exit(1) }
+    if (!m || Number(m[1]) < 1) throw new Error('--every: use a positive interval such as 30m, 4h or 1d')
     const units = { m: 'minutes', h: 'hours', d: 'days', w: 'weeks' }
     repeat = { n: parseInt(m[1], 10), unit: units[m[2].toLowerCase()] }
   }
@@ -215,18 +219,44 @@ function cmdSchedule(f) {
     chrome: f.chrome === true || f.chrome === 'true',
     // Per-task opt-out of the Claude <-> Codex limit fallback (e.g. tests that must run on Claude).
     noFallback: f['no-fallback'] === true || f['no-fallback'] === 'true',
+    recovery: f.recovery || 'inherit',
     sessionPolicy,
     schedule: repeat ? { kind: 'repeat', ...repeat, at } : { kind: 'once', at },
     status: 'scheduled',
     createdAt: new Date().toISOString(),
   }
-  withLock(() => { const fresh = loadStore(); fresh.tasks.unshift(task); saveStore(fresh) })
+  // A stable key identifies one submission, including after completion. Hash the
+  // request, not the resolved clock (a retry of +5m will have a different date).
+  if (f.key) {
+    task.requestKey = f.key
+    const options = Object.keys(f).sort().filter(k => k !== 'json').map(k => [k,f[k]])
+    task.requestDigest = require('crypto').createHash('sha256').update(JSON.stringify(options)).digest('hex')
+  }
+  const existing = withLock(() => {
+    const fresh = loadStore()
+    const prior = f.key && fresh.tasks.find(t => t.requestKey === f.key)
+    if (prior) {
+      if (prior.requestDigest !== task.requestDigest) throw new Error('Request key already used for different options')
+      return prior
+    }
+    fresh.tasks.unshift(task)
+    saveStore(fresh)
+  })
+  if (f.json) return console.log(JSON.stringify({ ...receipt(existing || task), duplicate:!!existing }))
+  if (existing) return console.log('Already submitted (id ' + existing.id + ', ' + existing.status + ')')
   console.log(`✓ scheduled "${task.title}"`)
   console.log(`  ${task.mode}${sessionId ? ' · session ' + sessionId.slice(0, 8) : ''}${cwd ? ' · cwd ' + cwd : ''} · sessions: ${sessionPolicy}${task.chrome ? ' · browser: on' : ''}`)
   console.log(`  ${repeat ? `repeats every ${repeat.n} ${repeat.unit} — first ` : 'fires '}${new Date(at).toLocaleString()}  (id ${task.id})`)
 }
-function cmdList() {
+// Titles may be derived from prompts. Keep the machine view metadata-only.
+function receipt(t) {
+  return { id:t.id, status:t.status, model:t.model || null, at:t.schedule?.at || null,
+    lastRunAt:t.lastRunAt || null, lastOutcome:t.lastOutcome || null,
+    resumeOf:t.resumeOf || null, recovery:t.recovery || 'inherit' }
+}
+function cmdList(f) {
   const db = loadStore()
+  if (f.json) return console.log(JSON.stringify(db.tasks.map(receipt)))
   if (!db.tasks.length) return console.log('(no tasks)')
   for (const t of db.tasks) console.log(`${(t.status || '').padEnd(10)} ${t.id}  ${t.title}  →  ${t.schedule && t.schedule.at ? new Date(t.schedule.at).toLocaleString() : '-'}`)
 }
@@ -324,7 +354,7 @@ function runNowCopy(task, now = new Date()) {
   const { title, prompt, mode, sessionId, projectPath, model, effort, chrome, noFallback, sessionPolicy } = task
   return {
     id: uid(), title: `${title} (run now)`, prompt, mode, sessionId: mode === 'fresh' ? null : sessionId, projectPath, model, effort,
-    chrome, noFallback, sessionPolicy: mode === 'fresh' ? 'ephemeral' : sessionPolicy,
+    chrome, noFallback, recovery: task.recovery || 'inherit', sessionPolicy: mode === 'fresh' ? 'ephemeral' : sessionPolicy,
     schedule: { kind: 'once', at: now.toISOString() }, status: 'scheduled', createdAt: now.toISOString(),
   }
 }
@@ -347,7 +377,7 @@ const { f, pos } = parseFlags(process.argv.slice(2))
 const cmd = pos[0]
 try {
   if (cmd === 'schedule') cmdSchedule(f)
-  else if (cmd === 'list') cmdList()
+  else if (cmd === 'list') cmdList(f)
   else if (cmd === 'cancel') cmdCancel(pos[1])
   else if (cmd === 'pause') cmdPause(pos[1], true)
   else if (cmd === 'resume') cmdPause(pos[1], false)
@@ -360,7 +390,10 @@ try {
     console.log('  schedule --prompt "..." --model <claude-sonnet-5-5|claude-opus-5-5|gpt-6-luna|...> --effort <low|medium|high|xhigh|max|ultra(codex) — omit for Haiku> [--mode fresh|resume-full] [--resume <id|current>] [--at next-reset|+30m|<ISO>] [--every 30m|4h|1d|1w] [--cwd <path>] [--title "..."] [--chrome] [--no-fallback]')
   console.log('    --chrome           — give the run Claude-in-Chrome browser tools (off by default)')
   console.log('    --no-fallback      — on a usage limit, wait for the reset instead of retrying on the other provider')
-    console.log('  list')
+    console.log('    --recovery agent   — no automatic retries, fallback or continuation for this job')
+    console.log('    --key <unique-id>  — reuse the same task on an identical submission while retained')
+    console.log('    --json             — print a machine-readable receipt')
+    console.log('  list [--json]')
     console.log('  cancel <id>')
     console.log('  pause <id>           — stop a scheduled task firing, keeping it (resume <id> puts it back)')
     console.log('  resume <id>          — a repeat whose slot passed while paused moves to its next slot')
