@@ -14,14 +14,29 @@
       <button class="update-pill" id="updatePill" hidden>↑ Update ready — click to restart</button>
     </div>
     <div class="topbar-actions">
-      <button class="btn ghost" id="settingsBtn" title="Settings">⚙</button>
+      <button class="btn ghost" id="settingsBtn">Settings</button>
       <button class="btn primary" id="newBtn">+ New task</button>
     </div>
   </header>
 
-  <section id="usage" class="usage"></section>
-
-  <main id="list" class="list"></main>
+  <div class="workspace">
+    <aside>
+      <h2>Workspace</h2>
+      <nav id="views" aria-label="Task views"></nav>
+      <section id="usage" aria-label="Claude usage" class="usage"></section>
+    </aside>
+    <main>
+      <div class="toolbar">
+        <h1 id="viewTitle">Schedule</h1>
+        <input id="search" type="search" aria-label="Search tasks" placeholder="Search tasks…" />
+        <select id="provider" aria-label="Filter by agent">
+          <option value="">All agents</option><option value="claude">Claude Code</option><option value="codex">Codex</option>
+        </select>
+      </div>
+      <div id="queueNotice" hidden role="status"></div>
+      <div id="list" class="list"></div>
+    </main>
+  </div>
 
   <!-- Modal host -->
   <div class="modal-host" id="modalHost" hidden>

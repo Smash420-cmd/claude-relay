@@ -1,0 +1,38 @@
+name: Windows checks
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check
+      - run: npx --no-install electron-builder --win --publish never
+      - name: Verify packaged app and update files
+        run: |
+          node -e "const fs=require('fs'),a=require('@electron/asar'),f='dist/win-unpacked/resources/app.asar'; for(const p of ['main.js','preload.js','renderer/index.html','renderer/app.js','renderer/styles.css','src/scheduler.js','src/executor.js','scripts/relay.js','scripts/effort.js','scripts/claude-root.js','scripts/relay-statusline.js']) require('assert').deepStrictEqual(a.extractFile(f,p),fs.readFileSync(p))"
+          $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          $file = "Relay-Setup-$version.exe"
+          $manifest = Get-Content -Raw dist/latest.yml
+          $hash = [Convert]::ToBase64String([System.Security.Cryptography.SHA512]::HashData([System.IO.File]::ReadAllBytes("dist/$file")))
+          if (!$manifest.Contains($version) -or !$manifest.Contains($file) -or !$manifest.Contains($hash) -or !(Test-Path "dist/$file.blockmap")) { throw "Invalid update metadata" }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: relay-windows
+          path: |
+            dist/*.exe
+            dist/*.blockmap
+            dist/latest.yml
+          if-no-files-found: error
+          retention-days: 5

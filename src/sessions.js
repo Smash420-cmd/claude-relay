@@ -8,12 +8,12 @@
 // an "active" flag for any session currently open (from the ~/.claude/sessions registry).
 const fs = require('fs')
 const path = require('path')
-const os = require('os')
-const { claudeProjectsDir } = require('./paths')
+const { claudeRoot } = require('../scripts/claude-root')
+const claudeProjectsDir = () => path.join(claudeRoot(),'projects')
 
 // Session ids currently open, from the live registry (~/.claude/sessions/<pid>.json).
 function activeSessionIds() {
-  const dir = path.join(os.homedir(), '.claude', 'sessions')
+  const dir = path.join(claudeRoot(),'sessions')
   const out = new Map() // sessionId -> status
   let files = []
   try { files = fs.readdirSync(dir).filter(f => f.endsWith('.json')) } catch { return out }

@@ -1,31 +1,29 @@
 # /relay
 
-Claude Code's usage limits reset every 5 hours. /relay turns that constraint into a workflow: queue the work, walk away, and come back to it done — even if it takes multiple sessions to finish.
+Schedule recurring Claude Code and Codex jobs from a Windows tray app. Set the folder, prompt, model and schedule once. Use **Recurring** to see what ran and what’s due, and **Attention** to catch failures even after a job schedules its next run.
 
-It runs as a Windows tray app. You write a prompt, point it at a project folder, and set a time. /relay spawns a headless Claude Code session at that moment, streams the output to a log, and if the session hits a limit mid-task it automatically re-arms the resume for the exact moment that limit clears. No babysitting, no lost work.
-
-Claude Code sessions can also schedule their own follow-up tasks via the `/relay` skill — so a session that runs out of context or hits a limit can hand off to a future session without you doing anything.
+**0.5.0** adds per-job recovery settings, optional late cutoffs and a retry-safe CLI. Existing tasks keep their recovery and catch-up behaviour. Explicit Claude resumes stop for review if their conversation is missing.
 
 ---
 
 ## Install
 
 1. Go to [Releases](https://github.com/Smash420-cmd/claude-relay/releases)
-2. Download `Relay Setup x.x.x.exe`
+2. Download the `Relay-Setup-<version>.exe` installer.
 3. Run the installer — /relay starts immediately and lives in your system tray
 
-**Requirements:** [Claude Code](https://claude.ai/code) must be installed and logged in.
+Install and sign in to the local CLI you plan to use. Install both to use cross-provider fallback. Check **Settings** before scheduling. Autonomous execution is enabled by default and can bypass approval prompts and the Codex sandbox. Only schedule trusted tasks.
 
 ---
 
-## What it does
+## Running a routine
 
-- **Schedule tasks** — write a prompt, pick a project folder, set a time (`now` / `at next reset` / specific time). /relay fires a headless Claude Code session and streams output to a log
-- **Auto-resume on limit** — if a session hits the 5h or 7d usage limit mid-task, /relay fetches the exact reset time from Claude.ai and re-schedules the resume automatically
-- **Self-scheduling sessions** — via the `/relay` Claude Code skill, a running session can queue its own follow-up before it exits, passing the session UUID so the next run resumes exactly where it left off
-- **Live usage bars** — session and weekly usage pulled from Claude.ai in real time, with reset countdowns
-- **Per-task model + effort** — Opus, Sonnet, or Haiku; low through max effort — set per task or as a default
-- **Stays alive in the tray** — close the window, the scheduler keeps running
+1. Choose **New task → Repeats** and set the first run in local time. A late cutoff of 0 keeps catch-up enabled. Set 30 to skip a run that is more than 30 minutes late, for example a time-sensitive social post. Relay checks lateness when it can dispatch the job.
+2. Pick the model, project and prompt. Use **Agent** recovery when the agent or a separate supervisor already manages restarts. Relay still schedules the next occurrence but skips automatic login retries, limit continuations and provider fallback. The separate Claude auto-resume skill is independently armed.
+3. Expand the task to skip the next run, queue an extra one-off copy, or inspect up to ten recent outcomes. **Pause** keeps a routine in place. **Resume** skips missed repeat slots. **Stop** on a running task cancels its schedule.
+4. For smaller allowances, keep **Relay** recovery. A limit can trigger fallback to a different provider in the same folder unless you lock the provider. Claude reset times can hold the queue. A Codex-only stop has no corresponding reset clock.
+
+Closing the window leaves the scheduler in the tray. The PC needs to be awake with Relay running to dispatch on time.
 
 ---
 
@@ -38,7 +36,7 @@ Open /relay → the usage panel will prompt you to **Log in to Claude** if you h
 In Settings, click **Set up /relay skill**. This:
 - Adds the `relay` command to your PATH
 - Installs the `/relay` Claude Code skill so you can schedule tasks from inside any Claude session
-- Configures your Claude Code status line to show `5h 74% · 7d 45%` after every turn
+- Live status line tracking is a separate setup step shown on the welcome screen.
 
 ### 3. Disable Extended usage (important)
 In your Claude.ai account settings, turn off **Extended usage** — otherwise Claude will spend credits past the free limit even when /relay is waiting to pause.
@@ -55,12 +53,12 @@ After running Setup, type `/relay` inside any Claude Code session to schedule ta
 /relay continue this at next reset
 ```
 
-The skill works across all Claude Code clients — CLI, browser (claude.ai/code), Windows desktop app, and IDE extensions (VS Code, JetBrains). They all share the same `~/.claude/commands/` directory.
+The generated skill is available to Claude Code clients using the local commands folder.
 
 To schedule a follow-up that resumes the current session:
 
 ```bash
-relay schedule --prompt "continue" --resume current --at next-reset --cwd "C:\my\project"
+relay schedule --model claude-sonnet-5-5 --effort high --resume current --at next-reset --cwd "C:\my\project" --prompt "continue"
 ```
 
 ### /relay-autoresume
@@ -77,10 +75,10 @@ Requires **"/relay-autoresume — self-schedule on session limit"** to be enable
 |---------|---------|--------------|
 | Claude CLI command | `claude` | Path to the Claude Code binary if it's not on PATH |
 | Default project path | — | Fallback cwd for tasks that don't set their own |
-| Default model | — | Model used when a task has no model set (Sonnet 4.6) |
-| Default effort | — | Effort level used when a task has no effort set |
-| Daily reset time | `02:20` | Fallback reset time used when the API is unreachable |
-| Auto-resume on limit | On | Re-schedule stopped tasks at the exact reset moment |
+| Default model | — | Preselect a model for new tasks or leave it to the CLI |
+| Default effort | — | Initial effort for new tasks |
+| Session start | 02:00 | The estimated reset is five hours later |
+| Auto-resume on limit | On | Queue a continuation after a Claude limit where possible |
 | Allow extended usage | Off | Let tasks run past the free limit (spends credits) |
 | Skip permissions | On | Run tasks unattended without permission prompts |
 | Launch at login | Off | Start /relay automatically when Windows starts |
@@ -89,7 +87,17 @@ Requires **"/relay-autoresume — self-schedule on session limit"** to be enable
 
 ## Queue work from a terminal
 
-Any script or Claude Code session can enqueue tasks directly:
+For a recurring job managed by an agent, use a unique request key. If a reply is lost, retry with the same key and arguments to get the original ID. Different arguments with that key are rejected. Keys persist until the task is deleted. They prevent duplicate submissions, and do not guarantee that external actions happen exactly once.
+
+```bash
+relay schedule --every 1d --at +1h --max-late 30 --key daily-check-v1 --recovery agent --model gpt-5.5 --effort high --json --prompt "Review yesterday's report"
+relay list --json
+relay pause <id>
+relay resume <id>
+relay run <id>
+```
+
+JSON receipts omit titles, prompts and project paths. CLI scheduling requires Node.js. Additional examples follow.
 
 ```bash
 relay schedule --model claude-sonnet-5 --effort high --at next-reset --resume current --prompt "continue the bench run"
@@ -104,8 +112,10 @@ relay restart     # signal the tray app to relaunch
 `node <install>/scripts/relay.js`. Keep `--prompt` last: a multi-line value swallows later flags.
 
 **Key flags:**
-- `--model` **(required)** — `claude-opus-5`, `claude-sonnet-5`, `claude-haiku-4-5-20251001`, `claude-fable-5` (Max plan only), or a legacy id (`claude-opus-4-8`, `claude-opus-4-7`, `claude-opus-4-6`, `claude-sonnet-4-6`, `claude-sonnet-4-5-20250929`)
-- `--effort low | medium | high | xhigh | max` **(required)** — `xhigh` only on the 5-family and Opus 4.8/4.7; not supported on Haiku
+- `--model` is required. Model IDs beginning with gpt-, codex- or o followed by a digit use Codex.
+- `--effort` is required except for Haiku. Select an effort supported by your model.
+- `--every 30m|4h|1d|1w` repeats on a fixed interval. Use `--max-late <minutes>` to skip stale runs.
+- `--no-fallback` keeps the provider fixed. `--recovery agent` leaves recovery to the caller.
 - `--resume current` — auto-detects the live Claude Code session
 - `--resume <uuid>` — resume a specific session (get the UUID from `relay log <id>`)
 - `--at next-reset | +30m | +2h | <ISO datetime>` — omitted means `next-reset`, **not** now
@@ -114,11 +124,11 @@ relay restart     # signal the tray app to relaunch
 
 ### Chaining tasks across sessions
 
-When a relay task completes, `/relay` records the Claude session UUID in the task log. To resume it in a follow-up:
+Check the task log for the session ID. Use `--session-policy keep` on the original job if you need its conversation later. Successful ephemeral runs can remove the transcript.
 
 ```bash
 relay log <task-id>        # last line: "# session: 550e8400-e29b-41d4-a716-..."
-relay schedule --prompt "next step" --resume 550e8400-e29b-... --mode resume-full --cwd "C:\my\project" --at +1h
+relay schedule --model claude-sonnet-5-5 --effort high --resume <uuid> --cwd "C:\my\project" --at +1h --prompt "next step"
 ```
 
 ---
@@ -132,7 +142,7 @@ npm install
 npm start              # run in dev mode
 npm run build          # build the Windows installer to dist/
 npm run publish-retry  # build + upload to GitHub Releases (retries past Windows Defender EPERM)
-npm run check          # syntax-check all source files
+npm run check          # syntax checks and offline regression tests
 ```
 
 Data and logs live under Electron's userData directory — **Settings → Open logs folder** will take you there.

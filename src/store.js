@@ -103,7 +103,7 @@ function withLock(fn) {
       while (Date.now() < end) { /* wait */ }
     }
   }
-  return fn() // lock never freed after ~1s of retries — proceed rather than drop the write
+  throw new Error('Queue busy. Retry the change.')
 }
 
 function getTasks() { return load().tasks }
@@ -114,7 +114,9 @@ function updateTask(id, patch) {
     const db = load()
     const t = db.tasks.find(x => x.id === id)
     if (!t) return null
-    Object.assign(t, patch)
+    const change = typeof patch === 'function' ? patch(t) : patch
+    if (!change) return null
+    Object.assign(t, change)
     save(db)
     return t
   })

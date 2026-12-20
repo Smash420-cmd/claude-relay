@@ -23,13 +23,6 @@ function fmtWhen(iso) {
   const t = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   return sameDay ? `today ${t}` : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${t}`
 }
-function scheduleText(t) {
-  const s = t.schedule || {}
-  if (s.kind === 'once') return `once · ${fmtWhen(s.at)}`
-  if (s.kind === 'repeat') return `every ${s.n > 1 ? s.n + ' ' + s.unit : s.unit.slice(0, -1)} · next ${fmtWhen(s.at)}`
-  if (s.kind === 'at-next-reset') return `at next reset · ${fmtWhen(s.at)}`
-  return s.kind || '—'
-}
 function modeText(t) {
   if (t.mode === 'fresh') return 'fresh session'
   if (t.mode === 'resume-full') return 'resume (full)'
@@ -88,8 +81,12 @@ const MODELS = [
 const MODEL_GROUPS = ['Current', 'Max plan', 'Codex (OpenAI)', 'Legacy']
 const EFFORT_LABELS = { low: 'Low — fastest & cheapest', medium: 'Medium', high: 'High (default)', xhigh: 'xHigh — agentic / coding', max: 'Max — highest capability', ultra: 'Ultra — Codex only' }
 
+function savedOption(value) {
+  return '<option selected value="'+esc(value)+'">'+esc(value)+' (saved)</option>'
+}
 function modelOptsHtml(selectedId) {
   let h = `<option value=""${!selectedId ? ' selected' : ''}>${esc(MODELS[0].label)}</option>`
+  if (selectedId && !MODELS.some(m=>m.id===selectedId)) h += savedOption(selectedId)
   for (const g of MODEL_GROUPS) {
     h += `<optgroup label="${g}">`
     for (const m of MODELS.filter(m => m.group === g))
@@ -100,25 +97,26 @@ function modelOptsHtml(selectedId) {
 }
 // Limit-fallback pickers: Claude models only, or Codex models only (no "Default" — must be explicit).
 function providerOptsHtml(codex, selectedId) {
-  return MODELS.filter(m => m.id && (m.group === 'Codex (OpenAI)') === codex)
+  const options = MODELS.filter(m => m.id && (m.group === 'Codex (OpenAI)') === codex)
+  return (selectedId && !options.some(m=>m.id===selectedId) ? savedOption(selectedId) : '') + options
     .map(m => `<option value="${esc(m.id)}"${selectedId === m.id ? ' selected' : ''}>${esc(m.label)}</option>`).join('')
 }
 function effortOptsHtml(modelId, selectedEffort) {
   const m = MODELS.find(m => m.id === modelId) || MODELS[0]
   if (!m.effort) return '<option value="">N/A</option>'
   let h = `<option value=""${!selectedEffort ? ' selected' : ''}>Default${m.def ? ` (${m.def})` : ''}</option>`
+  if (selectedEffort && !m.effort.includes(selectedEffort)) h += savedOption(selectedEffort)
   for (const e of ['low','medium','high','xhigh','max','ultra']) {
     const avail = m.effort.includes(e)
-    h += `<option value="${e}"${selectedEffort === e ? ' selected' : ''}${!avail ? ' disabled' : ''}>${esc(EFFORT_LABELS[e])}</option>`
+    h += `<option value="${e}"${avail && selectedEffort === e ? ' selected' : ''}${!avail ? ' disabled' : ''}>${esc(EFFORT_LABELS[e])}</option>`
   }
   return h
 }
 function syncEffortSelect(effortSel, modelId) {
   const m = MODELS.find(m => m.id === modelId) || MODELS[0]
   effortSel.disabled = !m.effort
-  if (!m.effort) { effortSel.value = ''; return }
   const cur = effortSel.value
-  effortSel.innerHTML = effortOptsHtml(modelId, cur)
+  effortSel.innerHTML = effortOptsHtml(modelId, m.effort?.includes(cur) ? cur : '')
 }
 
 // ── usage panel ──────────────────────────────────────────────────────────────
@@ -163,14 +161,14 @@ async function refreshUsage() {
   // Try the authoritative Claude API first (exact server-side numbers).
   // Fall back to the statusLine snapshot if not logged in or the call fails.
   const api = await window.relay.claudeUsage().catch(() => null)
-  if (api && !api.error) USAGE_API = api
+  USAGE_API = api && !api.error ? api : null
 
   if (api && !api.error) {
     let html = `<div class="usage-grid">`
     if (api.sessionPct != null) html += gaugeHtml('Session', '5h window', { pct: api.sessionPct }, { resetsAt: api.sessionResetsAt }) // no 5h window → no gauge
     html += gaugeHtml('Weekly', '7d', { pct: api.weeklyPct }, { resetsAt: api.weeklyResetsAt, rolling: !api.weeklyResetsAt })
     html += `</div>`
-    html += `<div class="usage-cap"><span style="color:var(--green)">● Live</span> from Claude.ai · exact server-side usage · <button class="btn tiny" id="claude-logout-btn">Log out</button></div>`
+    html += '<div class="usage-cap"><span>Claude · Live</span> <button class="btn tiny" id="claude-logout-btn">Log out</button></div>'
     usageEl.innerHTML = html
     document.getElementById('claude-logout-btn').addEventListener('click', async () => {
       await window.relay.claudeLogout()
@@ -228,102 +226,163 @@ usageEl.addEventListener('click', async (e) => {
 })
 
 // ── data ──────────────────────────────────────────────────────────────────
-async function refresh() {
-  // Running first, then overdue scheduled, rest in store order (sort is stable), so a running task
-  // is never buried below older finished ones in a long list.
-  const rank = (t) => t.status === 'running' ? 0 : t.status === 'scheduled' && t.schedule?.at && new Date(t.schedule.at) <= Date.now() ? 1 : 2
-  TASKS = (await window.relay.list()).sort((a, b) => rank(a) - rank(b))
-  SETTINGS = await window.relay.getSettings()
+// Dashboard state stays in this window. No task prompts or filters in storage.
+const search = document.getElementById('search')
+const provider = document.getElementById('provider')
+const nav = document.getElementById('views')
+const expanded = new Set()
+const busy = new Set()
+const isCodex = model => /^(gpt-|codex-|o\d)/i.test(model || '')
+const active = t => ['running','scheduled','paused'].includes(t.status)
+const repeating = t => t.schedule?.kind === 'repeat'
+const outcome = t => t.lastOutcome || (t.lastExitCode != null ? (t.lastExitCode === 0 ? 'succeeded' : 'failed') : '')
+const attention = t => ['failed','stopped','interrupted'].includes(t.status) ||
+  (t.status === 'scheduled' && (!Number.isFinite(Date.parse(t.schedule?.at)) ||
+    (repeating(t) && ['failed','stopped','interrupted'].includes(outcome(t)))))
+const views = [
+  ['Schedule', active, 'M3 5h18v16H3zM3 10h18M8 3v4m8-4v4'],
+  ['Recurring', t => repeating(t) && active(t), 'M17 2l4 4-4 4M21 6H7a4 4 0 0 0-4 4m4 12-4-4 4-4m-4 4h14a4 4 0 0 0 4-4'],
+  ['Running', t => t.status === 'running', 'M3 12h4l3-9 4 18 3-9h4'],
+  ['Attention', attention, 'M12 3 2 20h20L12 3zm0 6v4m0 3v.2'],
+  ['Paused', t => t.status === 'paused', 'M7 5h3v14H7zM14 5h3v14h-3z'],
+  ['History', t => !active(t), 'M3 12a9 9 0 1 0 3-6L3 9m0-6v6h6m3-2v6l3 2'],
+  ['All tasks', () => true, 'M4 6h16M4 12h16M4 18h16']
+]
+let view = 0, generation = 0, codexReady = 0
+const icon = d => '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+d+'"/></svg>'
+nav.innerHTML = views.map(([name,,d],i) =>
+  '<button data-view="'+i+'">'+icon(d)+name+'<span></span></button>').join('')
+nav.addEventListener('click',e=>{
+  const button = e.target.closest('[data-view]')
+  if (!button) return
+  view = Number(button.dataset.view)
+  listEl.scrollTop = 0
   render()
-  refreshUsage()
-}
-
-// ── render ──────────────────────────────────────────────────────────────────
-function render() {
-  if (!TASKS.length) {
-    listEl.innerHTML = `<div class="empty">
-      <h2>No tasks yet</h2>
-      <p>Queue a prompt to fire into a Claude Code session — at a set time, or at your next limit reset.</p>
-    </div>`
-    return
-  }
-  listEl.innerHTML = TASKS.map(taskRow).join('')
-}
-
-function taskRow(t) {
-  const canRunNow = t.status !== 'running'
-  const canCancel = t.status === 'scheduled' || t.status === 'running'
-  const canRetry  = t.status === 'failed' || t.status === 'stopped' || t.status === 'cancelled' || t.status === 'interrupted'
-  const canResume = t.status === 'stopped' || t.status === 'failed' || t.status === 'interrupted'
-  const hasLog    = !!t.lastLogPath
-
-  const overdue = t.status === 'scheduled' && t.schedule && t.schedule.at && new Date(t.schedule.at) < new Date()
-
-  // Human-readable single meta line: mode · folder · ran time · exit
-  const folder = t.projectPath ? t.projectPath.replace(/\\/g, '/').split('/').pop() : ''
-  const ranAt  = t.status === 'scheduled' ? scheduleText(t) : (t.lastRunAt ? `ran ${fmtWhen(t.lastRunAt)}` : scheduleText(t))
-  const exit   = (t.lastExitCode != null && t.status !== 'scheduled') ? `exit ${t.lastExitCode}` : ''
-  // Recurring tasks re-arm to 'scheduled' right after each run, which used to hide the outcome
-  // entirely (exit above is blanked for 'scheduled'). Surface the last run's result alongside
-  // the next-fire time so repeat tasks show *something* happened.
-  const lastRun = (t.status === 'scheduled' && t.lastRunAt && t.lastExitCode != null)
-    ? `last run ${t.lastExitCode === 0 ? '✓' : '✕'} exit ${t.lastExitCode} · ${fmtWhen(t.lastRunAt)}`
-    : ''
-  const fallback = t.lastFallbackModel ? `${t.status === 'running' ? 'falling back to' : 'ran on'} ${esc((MODELS.find(m => m.id === t.lastFallbackModel) || { label: t.lastFallbackModel }).label)} (limit fallback)` : ''
-  const extras = [modeText(t), folder, ranAt, lastRun, exit, fallback, t.resetHint ? `resets ${esc(t.resetHint)}` : ''].filter(Boolean).join(' · ')
-
-  return `<div class="task" data-id="${esc(t.id)}">
-    <div class="task-main">
-      <div class="task-title">
-        <span class="pill ${overdue ? 'overdue' : esc(t.status)}">${overdue ? '⏸ waiting' : esc(t.status)}</span>
-        <span class="title-text">${esc(t.title)}</span>
-        ${t.prompt ? `<span class="task-expand">▶</span>` : ''}
-      </div>
-      <div class="task-meta">${esc(extras)}</div>
-      ${t.prompt ? `<div class="task-body"><div class="task-prompt">${esc(t.prompt)}</div></div>` : ''}
-    </div>
-    <div class="task-actions">
-      ${canRunNow ? `<button class="btn tiny" data-action="run">Run now</button>` : ''}
-      ${canResume ? `<button class="btn tiny" data-action="resume">Resume at reset</button>` : ''}
-      ${canRetry ? `<button class="btn tiny" data-action="retry">Re-arm</button>` : ''}
-      ${canCancel ? `<button class="btn tiny" data-action="cancel">Cancel</button>` : ''}
-      ${hasLog ? `<button class="btn tiny" data-action="log">Log</button>` : ''}
-      <button class="btn tiny" data-action="edit">Edit</button>
-      <button class="btn tiny danger" data-action="delete">Delete</button>
-      <div class="task-info">
-        <div><b>Mode</b>${esc(modeText(t))}</div>
-        <div><b>Model</b>${esc(t.model ? (MODELS.find(m => m.id === t.model) || {label: t.model}).label : 'Default')}</div>
-        <div><b>Effort</b>${esc(t.effort || 'Default')}</div>
-        ${t.chrome ? '<div><b>Browser</b>Chrome</div>' : ''}
-      </div>
-    </div>
-  </div>`
-}
-
-// ── task actions (shared by list buttons + right-click context menu) ─────────
-async function handleTaskAction(id, action) {
-  const t = TASKS.find(x => x.id === id)
-  if (action === 'edit') { if (t) openTaskModal(t); return }
-  if (action === 'retry')       await window.relay.retry(id)
-  else if (action === 'run')    await window.relay.runNow(id)
-  else if (action === 'cancel') await window.relay.cancel(id)
-  else if (action === 'resume') await window.relay.resumeAtReset(id)
-  else if (action === 'delete') await window.relay.remove(id)
-  else if (action === 'log') {
-    if (t) { const text = await window.relay.getLog(t.lastLogPath); openLog(t.title, text) }
-  }
-  await refresh()
-}
-
-listEl.addEventListener('click', async (e) => {
-  const btn = e.target.closest('button[data-action]')
-  if (!btn) {
-    const card = e.target.closest('.task')
-    if (card && e.target.closest('.task-main')) card.classList.toggle('expanded')
-    return
-  }
-  await handleTaskAction(btn.closest('.task').dataset.id, btn.dataset.action)
 })
+search.addEventListener('input',render)
+provider.addEventListener('change',render)
+async function refresh() {
+  const token = ++generation
+  const [tasks,settings] = await Promise.all([window.relay.list(),window.relay.getSettings()])
+  if (token !== generation) return
+  SETTINGS = settings
+  const rank = t => ({running:0,scheduled:1,paused:2})[t.status] ?? 3
+  const time = t => active(t) ? Date.parse(t.schedule?.at) || 0 : -(Date.parse(t.lastRunAt || t.createdAt) || 0)
+  TASKS = tasks.sort((a,b)=>rank(a)-rank(b) || time(a)-time(b))
+  const last = tasks.reduce((ms,t)=>Math.max(ms,Date.parse(t.lastCodexRunAt)||0,
+    isCodex(t.model) ? Date.parse(t.lastRunAt)||0 : 0),0)
+  codexReady = last + (settings.codexGapHours ?? 5)*3600000
+  render()
+}
+function render() {
+  const term = search.value.trim().toLowerCase()
+  const matches = TASKS.filter(t => (!provider.value || (isCodex(t.model) ? 'codex' : 'claude') === provider.value)
+    && (!term || [t.title,t.projectPath,t.model,t.id,t.prompt].some(s=>String(s || '').toLowerCase().includes(term))))
+  nav.querySelectorAll('button').forEach((b,i)=>{
+    b.setAttribute('aria-pressed',String(i===view))
+    b.querySelector('span').textContent = matches.filter(views[i][1]).length
+  })
+  const rows = matches.filter(views[view][1])
+  const held = Date.parse(SETTINGS.holdUntil)>Date.now()
+  const banner = document.getElementById('queueNotice')
+  banner.hidden = !held
+  banner.textContent = held ? 'Usage limit · Scheduled runs on hold until '+fmtWhen(SETTINGS.holdUntil) : ''
+  document.getElementById('viewTitle').textContent = views[view][0]
+  const empty = !TASKS.length ? 'Schedule your first task' : 'No tasks in this view'
+  const hint = !TASKS.length ? 'Use New task to run a prompt once or on a schedule.' :
+    (provider.value || term ? 'Try clearing your filters or selecting All tasks.' : 'Select All tasks to see the full queue.')
+  const focus = document.activeElement
+  const focusedId = focus?.closest('.task')?.dataset.id
+  const html = rows.map(taskRow).join('') || '<div class="empty"><h2>'+empty+'</h2>'+hint+'</div>'
+  if (listEl.innerHTML !== html) {
+    listEl.innerHTML = html
+    if (focusedId) Array.from(listEl.querySelectorAll('button')).find(b =>
+      b.closest('.task').dataset.id === focusedId && b.dataset.action === focus.dataset.action)?.focus({preventScroll:true})
+  }
+}
+function cadence(s) {
+  if (s.kind === 'at-next-reset') return 'Claude reset'
+  if (s.kind !== 'repeat') return 'One time'
+  return s.n > 1 ? 'Every '+s.n+' '+s.unit : ({minutes:'Every minute',hours:'Hourly',days:'Daily',weeks:'Weekly'})[s.unit] || 'Repeating'
+}
+function taskRow(t) {
+  const s = t.schedule || {}, running = t.status === 'running', paused = t.status === 'paused'
+  const scheduled = t.status === 'scheduled', codex = isCodex(t.model), open = expanded.has(t.id)
+  const due = Date.parse(s.at)
+  const waiting = scheduled && due <= Date.now()
+  const status = waiting ? 'waiting' : t.status
+  const last = outcome(t)
+  const folder = (t.projectPath || '').split(/[\\/]/).filter(Boolean).pop()
+  const model = MODELS.find(m=>m.id===t.model)?.label || t.model || 'CLI default'
+  const detail = [model,t.effort,folder,t.chrome ? 'Chrome' : '',t.recovery === 'agent' ? 'Agent recovery' : ''].filter(Boolean)
+  const label = running ? 'Started' : paused ? 'Paused' : scheduled ? cadence(s) : 'Last run'
+  const when = running || !active(t) ? (fmtWhen(t.lastRunAt) || 'No runs') : fmtWhen(s.at) || 'Check schedule'
+  const result = active(t) && !running ? (last ? 'Last run '+last : 'No result yet') : (t.lastExitCode != null && !running ? 'Exit '+t.lastExitCode : '')
+  const reason = t.lastIssue === 'missing-session' ? 'Conversation unavailable. Choose another session or explicitly start fresh.' :
+    t.lastIssue === 'busy-session' ? 'Skipped because this conversation was active.' :
+    t.lastIssue === 'execution-error' ? 'Run failed. Check the project folder and CLI configuration.' :
+    t.lastIssue === 'late' ? 'Skipped the late run. The next slot stays on schedule.' :
+    scheduled && !Number.isFinite(due) ? 'Edit this task to choose a valid start time.' :
+    scheduled && codex && codexReady > Math.max(due,Date.now()) ? 'Codex spacing until '+fmtWhen(new Date(codexReady)) :
+    waiting && !(Date.parse(SETTINGS.holdUntil)>Date.now()) ? 'Due · awaiting scheduler checks' : ''
+  const btn = (action,text) => '<button class="btn tiny '+(action==='delete'?'danger':'')+'" data-action="'+action+'">'+text+'</button>'
+  const more = [!running && !paused ? btn('run',repeating(t)?'Queue extra run':'Run now'):'',
+    scheduled && repeating(t) ? btn('skip','Skip next'):'',
+    ['failed','stopped','interrupted'].includes(t.status) && !codex ? btn('resume','Resume at reset'):'',
+    !active(t) && t.status!=='succeeded' ? btn('retry','Re-arm'):'',
+    !running ? btn('edit','Edit'):'', scheduled ? btn('cancel','Cancel'):'',btn('delete','Delete')].join('')
+  const info = [modeText(t), t.projectPath, t.id, t.noFallback ? 'Provider locked':'',
+    t.recovery === 'agent' ? 'Agent handles recovery':'Recovery follows settings',
+    t.lastFallbackModel && 'Fallback '+t.lastFallbackModel, t.resetHint && 'Reset '+t.resetHint].filter(Boolean).join(' · ')
+  const runs = (t.history || []).map(h=>'<li><time>'+esc(fmtWhen(h.at))+'</time><b class="'+esc(h.outcome)+'">'+esc(h.outcome)+'</b>'+esc(h.model || 'CLI default')+'</li>').join('')
+  return `<article class="task" data-id="${esc(t.id)}">
+    <div class="summary">
+      <button class="task-main" data-action="expand" aria-expanded="${open}">
+        <span class="task-title">${icon('M9 6l6 6-6 6')}<strong>${esc(t.title || t.prompt || 'Untitled task')}</strong></span>
+        <span class="task-meta"><b class="${codex?'codex':'claude'}">${codex?'Codex':'Claude'}</b> ${esc(detail.join(' · '))}</span>
+      </button>
+      <div class="timing"><b>${esc(when)}</b><small>${esc(label)}</small></div>
+      <div class="state"><span class="pill ${esc(status)}">${esc(status)}</span><small class="${esc(last)}">${esc(result)}</small></div>
+      <div class="shortcuts">${scheduled ? btn('pause','Pause') : paused ? btn('unpause','Resume') : running ? btn('cancel','Stop') : btn('edit','Edit')}${t.lastLogPath ? btn('log','Log') : ''}</div>
+    </div>
+    ${reason?'<div class="reason">'+esc(reason)+'</div>':''}
+    ${open ? `<section class="details"><div class="task-actions">${more}</div>
+      <p>${esc(info)}</p><div class="task-prompt">${esc(t.prompt)}</div>
+      ${runs ? '<h3>Recent runs</h3><ol>'+runs+'</ol>':''}</section>`:''}
+  </article>`
+}
+async function handleTaskAction(id, action) {
+  const t = TASKS.find(x=>x.id===id)
+  if (!t || busy.has(id)) return
+  if (action === 'expand') {
+    if (expanded.has(id)) expanded.delete(id)
+    else expanded.add(id)
+    render()
+    return
+  }
+  if (action === 'edit') { if (t.status!=='running') await openTaskModal(t); return }
+  if (action === 'log') return openLog(t.title,await window.relay.getLog(t.lastLogPath))
+  const ask = { delete:'Delete this task and stop any active run?', skip:'Skip this occurrence and keep the following schedule?',
+    cancel:t.status==='running'?'Stop this run and cancel its schedule?':'Cancel this schedule?',
+    run:repeating(t)?'Queue a one-off copy? The recurring schedule will stay in place.':'Run now, bypassing the queue hold and usage guard?',
+    resume:'Queue a continuation at the Claude reset? This can put other scheduled tasks on hold.' }
+  if (ask[action] && !confirm(ask[action])) return
+  const api = window.relay
+  const op = { retry:api.retry,run:api.runNow,cancel:api.cancel,resume:api.resumeAtReset,delete:api.remove,
+    pause:()=>api.setPaused(id,true), unpause:()=>api.setPaused(id,false), skip:()=>api.skipNext(id,t.schedule.at) }[action]
+  if (!op) return
+  busy.add(id)
+  try {
+    const result = await op(id)
+    if (result?.error) alert(result.error)
+  } catch(e) { alert(e.message) }
+  finally { busy.delete(id); await refresh() }
+}
+listEl.addEventListener('click',e=>{
+  const btn = e.target.closest('button[data-action]')
+  if (btn) handleTaskAction(btn.closest('.task').dataset.id,btn.dataset.action)
+})
+
 
 document.addEventListener('contextmenu', (e) => {
   window.__ctxTaskId = e.target.closest('[data-id]')?.dataset.id ?? null
@@ -332,14 +391,14 @@ document.addEventListener('contextmenu', (e) => {
 window.relay.onCtxAction(handleTaskAction)
 
 // ── modal plumbing ──────────────────────────────────────────────────────────
-function openModal(html) { modalEl.innerHTML = html; modalHost.hidden = false }
+function openModal(html) { modalEl.innerHTML = html; modalHost.hidden = false; modalEl.scrollTop = 0 }
 function closeModal() { modalHost.hidden = true; modalEl.innerHTML = '' }
 modalHost.addEventListener('click', (e) => { if (e.target.dataset.close !== undefined) closeModal() })
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !modalHost.hidden) closeModal() })
 
 // ── session list HTML (shared by new + edit modals) ─────────────────────────
 function sessionListHtml(sessions, pickedId) {
-  if (!sessions.length) return `<div class="session-item">No Claude Code sessions found in ~/.claude/projects</div>`
+  if (!sessions.length) return `<div class="session-item">No conversations found for this Claude profile</div>`
   return sessions.map(s => {
     const proj = s.cwd || s.project || s.sessionId.slice(0, 8)
     const branchBadge = s.branch ? `<span class="si-branch">${esc(s.branch)}</span>` : ''
@@ -362,16 +421,15 @@ document.getElementById('newBtn').addEventListener('click', () => openTaskModal(
 
 async function openTaskModal(task = null) {
   const editing = !!task
-  const sessions = await window.relay.listSessions()
+  const sessions = await window.relay.listSessions().catch(() => [])
   let mode = (task && task.mode) || 'fresh'
-  let scheduleKind = (task && task.schedule?.kind) || 'at-next-reset'
-  let pickedSession = (task && task.sessionId) || null
+  let scheduleKind = task?.schedule?.kind || 'repeat'
+  let pickedSession = task && !isCodex(task.model) ? task.sessionId : null
   let taskModel = editing ? (task.model || '') : (SETTINGS.defaultModel || '')
   let taskEffort = editing ? (task.effort || '') : (SETTINGS.defaultEffort || '')
 
-  const localAt = ((scheduleKind === 'once' || scheduleKind === 'repeat') && task && task.schedule?.at)
-    ? new Date(new Date(task.schedule.at).getTime() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)
-    : ''
+  const start = new Date(task?.schedule?.at || Date.now()+3600000)
+  const localAt = Number.isFinite(start.getTime()) ? new Date(start.getTime()-start.getTimezoneOffset()*60000).toISOString().slice(0,16) : ''
   const repeatN = (task && task.schedule?.n) || 1
   const repeatUnit = (task && task.schedule?.unit) || 'days'
 
@@ -387,48 +445,14 @@ async function openTaskModal(task = null) {
     </div>
     <div class="field">
       <label>Prompt</label>
-      <textarea id="f-prompt" placeholder="What should Claude Code do when this fires? (e.g. resume bench run X from bench/state/X.json)">${esc((task && task.prompt) || '')}</textarea>
-    </div>
-    <div class="field">
-      <label>Mode</label>
-      <div class="radio-row" id="f-mode">
-        <div class="radio-chip${mode === 'fresh' ? ' on' : ''}" data-v="fresh">Fresh session</div>
-        <div class="radio-chip${mode === 'resume-full' ? ' on' : ''}" data-v="resume-full">Resume (full)</div>
-      </div>
-      <div class="hint">Fresh = any session, reads state from disk (cheapest). Resume = a specific conversation.</div>
-    </div>
-    <div class="field" id="f-session-wrap"${mode === 'fresh' ? ' hidden' : ''}>
-      <label>Session to resume</label>
-      <div class="session-list" id="f-sessions">${sessionListHtml(sessions, pickedSession)}</div>
-    </div>
-    <div class="field">
-      <label>Project path <span style="color:var(--muted);font-weight:400">(cwd — optional)</span></label>
-      <div style="display:flex;gap:6px">
-        <input type="text" id="f-project" style="flex:1" value="${esc((task && task.projectPath) || '')}" placeholder="${esc(SETTINGS.defaultProjectPath || 'e.g. C:\\\\Users\\\\you\\\\project')}" />
-        <button class="btn tiny" id="f-browse">Browse…</button>
-      </div>
-    </div>
-    <div class="row">
-      <div class="field">
-        <label>Model</label>
-        <select id="f-model">${modelOptsHtml(taskModel)}</select>
-      </div>
-      <div class="field">
-        <label>Effort</label>
-        <select id="f-effort" ${!(MODELS.find(m=>m.id===taskModel)||MODELS[0]).effort ? 'disabled' : ''}>${effortOptsHtml(taskModel, taskEffort)}</select>
-      </div>
-    </div>
-    <div class="hint">Fable 5 needs a Max plan and eats the premium weekly allowance fast. Haiku 4.5 takes no effort. On Opus 5, disabling thinking is rejected above <code>high</code> effort.</div>
-    <div class="field">
-      <label class="toggle"><input type="checkbox" id="f-chrome" ${task && task.chrome ? 'checked' : ''}/> Browser access (Claude in Chrome)</label>
-      <div class="hint">Off = no browser tools. On drives your real Chrome profile — logged-in sessions included.</div>
+      <textarea id="f-prompt" placeholder="What should the agent do on each run?">${esc(task?.prompt)}</textarea>
     </div>
     <div class="field">
       <label>When</label>
       <div class="radio-row" id="f-sched">
-        <div class="radio-chip${scheduleKind === 'at-next-reset' ? ' on' : ''}" data-v="at-next-reset">At next reset (${resetLabel})</div>
-        <div class="radio-chip${scheduleKind === 'once' ? ' on' : ''}" data-v="once">At a specific time</div>
-        <div class="radio-chip${scheduleKind === 'repeat' ? ' on' : ''}" data-v="repeat">Repeats</div>
+        <button class="radio-chip${scheduleKind === 'repeat' ? ' on' : ''}" data-v="repeat">Repeats</button>
+        <button class="radio-chip${scheduleKind === 'once' ? ' on' : ''}" data-v="once">Once</button>
+        <button class="radio-chip${scheduleKind === 'at-next-reset' ? ' on' : ''}" data-v="at-next-reset">Claude reset (${resetLabel})</button>
       </div>
       <div id="f-repeat-wrap"${scheduleKind !== 'repeat' ? ' hidden' : ''} class="repeat-row" style="margin-top:10px">
         <span class="hint" style="margin:0">Every</span>
@@ -441,16 +465,72 @@ async function openTaskModal(task = null) {
       <div id="f-once-wrap"${scheduleKind === 'at-next-reset' ? ' hidden' : ''} style="margin-top:10px">
         <input type="datetime-local" id="f-once" value="${esc(localAt)}" />
       </div>
+      <div class="late-row" id="late-wrap"${scheduleKind !== 'repeat' ? ' hidden' : ''}>
+        <label for="f-late">Skip if more than</label>
+        <input type="number" id="f-late" min="0" max="999999" value="${esc(task?.schedule?.maxLateMinutes || 0)}" />
+        <span>minutes late · 0 runs when available</span>
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label>Model</label>
+        <select id="f-model">${modelOptsHtml(taskModel)}</select>
+      </div>
+      <div class="field">
+        <label>Effort</label>
+        <select id="f-effort" ${!(MODELS.find(m=>m.id===taskModel)||MODELS[0]).effort ? 'disabled' : ''}>${effortOptsHtml(taskModel, taskEffort)}</select>
+      </div>
+    </div>
+    <div class="field">
+      <label>Mode</label>
+      <div class="radio-row" id="f-mode">
+        <button class="radio-chip${mode === 'fresh' ? ' on' : ''}" data-v="fresh">Fresh session</button>
+        <button class="radio-chip${mode === 'resume-full' ? ' on' : ''}" data-v="resume-full">Resume (full)</button>
+      </div>
+      <div class="hint">A new recurring task uses a rolling conversation. Resume pins a specific conversation.</div>
+    </div>
+    <div class="field" id="f-session-wrap"${mode === 'fresh' ? ' hidden' : ''}>
+      <label>Session to resume</label>
+      <input type="text" id="f-codex" placeholder="Codex session ID" value="${esc(task && isCodex(task.model) ? task.sessionId : '')}" />
+      <div class="session-list" id="f-sessions">${sessionListHtml(sessions, pickedSession)}</div>
+    </div>
+    <div class="field">
+      <label>Project path <span style="color:var(--muted);font-weight:400">(cwd — optional)</span></label>
+      <div style="display:flex;gap:6px">
+        <input type="text" id="f-project" style="flex:1" value="${esc((task && task.projectPath) || '')}" placeholder="${esc(SETTINGS.defaultProjectPath || 'e.g. C:\\\\Users\\\\you\\\\project')}" />
+        <button class="btn tiny" id="f-browse">Browse…</button>
+      </div>
+    </div>
+    <div class="field">
+      <label for="f-recovery">Who handles recovery?</label>
+      <select id="f-recovery">
+        <option value="inherit">Relay · follow settings</option>
+        <option value="agent" ${task?.recovery === 'agent'?'selected':''}>Agent · no automatic retries from Relay</option>
+      </select>
+      <div class="hint">Choose Agent if it can restart itself. Relay still schedules the next regular run.</div>
+      <label class="toggle"><input type="checkbox" id="f-lock" ${task?.noFallback?'checked':''}/> Keep this provider on a limit</label>
+    </div>
+    <div class="field" id="chrome-wrap">
+      <label class="toggle"><input type="checkbox" id="f-chrome" ${task && task.chrome ? 'checked' : ''}/> Browser access (Claude in Chrome)</label>
+      <div class="hint">Off = no browser tools. On drives your real Chrome profile — logged-in sessions included.</div>
     </div>
     <div class="modal-actions">
       <button class="btn ghost" data-close>Cancel</button>
-      <button class="btn primary" id="f-submit">${editing ? 'Save changes' : 'Queue task'}</button>
+      <button class="btn primary" id="f-submit">${editing ? (active(task) ? 'Save changes' : 'Save and schedule') : (scheduleKind === 'repeat' ? 'Schedule repeat' : 'Queue task')}</button>
     </div>
   `)
 
   const sessionWrap = modalEl.querySelector('#f-session-wrap')
   const onceWrap = modalEl.querySelector('#f-once-wrap')
-
+  function agentFields() {
+    const codex = isCodex(taskModel)
+    modalEl.querySelector('#f-codex').hidden = !codex
+    modalEl.querySelector('#f-sessions').hidden = codex
+    modalEl.querySelector('#chrome-wrap').hidden = codex
+    modalEl.querySelector('#f-lock').disabled = modalEl.querySelector('#f-recovery').value === 'agent'
+  }
+  modalEl.querySelector('#f-recovery').addEventListener('change',agentFields)
+  agentFields()
   modalEl.querySelector('#f-mode').addEventListener('click', (e) => {
     const chip = e.target.closest('.radio-chip'); if (!chip) return
     mode = chip.dataset.v
@@ -470,6 +550,7 @@ async function openTaskModal(task = null) {
   })
   modalEl.querySelector('#f-model').addEventListener('change', (e) => {
     taskModel = e.target.value
+    agentFields()
     syncEffortSelect(modalEl.querySelector('#f-effort'), taskModel)
   })
   modalEl.querySelector('#f-effort').addEventListener('change', (e) => { taskEffort = e.target.value })
@@ -479,41 +560,58 @@ async function openTaskModal(task = null) {
     modalEl.querySelectorAll('#f-sched .radio-chip').forEach(c => c.classList.toggle('on', c === chip))
     onceWrap.hidden = (scheduleKind === 'at-next-reset')
     modalEl.querySelector('#f-repeat-wrap').hidden = (scheduleKind !== 'repeat')
+    modalEl.querySelector('#late-wrap').hidden = scheduleKind !== 'repeat'
+    if (!editing) modalEl.querySelector('#f-submit').textContent = scheduleKind === 'repeat' ? 'Schedule repeat' : 'Queue task'
   })
 
   modalEl.querySelector('#f-submit').addEventListener('click', async () => {
     const prompt = modalEl.querySelector('#f-prompt').value.trim()
     if (!prompt) { modalEl.querySelector('#f-prompt').focus(); return }
-    if (mode !== 'fresh' && !pickedSession) { alert('Pick a session to resume, or choose Fresh mode.'); return }
+    const selectedSession = isCodex(taskModel) ? modalEl.querySelector('#f-codex').value.trim() : pickedSession
+    if (mode !== 'fresh' && !/^[a-z0-9][a-z0-9_-]{0,127}$/i.test(selectedSession || '')) { alert('Choose a valid session for the selected agent.'); return }
     let schedule
     if (scheduleKind === 'once') {
       const v = modalEl.querySelector('#f-once').value
       if (!v) { alert('Pick a date/time.'); return }
       schedule = { kind: 'once', at: new Date(v).toISOString() }
     } else if (scheduleKind === 'repeat') {
-      const n = Math.max(1, parseInt(modalEl.querySelector('#f-repeat-n').value, 10) || 1)
+      const n = Number(modalEl.querySelector('#f-repeat-n').value)
+      const maxLateMinutes = Number(modalEl.querySelector('#f-late').value)
+      if (!Number.isInteger(n) || n < 1 || n > 99999) { alert('Choose a repeat interval between 1 and 99999.'); return }
+      if (!Number.isInteger(maxLateMinutes) || maxLateMinutes < 0 || maxLateMinutes > 999999) { alert('Enter a valid number of minutes.'); return }
       const unit = modalEl.querySelector('#f-repeat-unit').value
       const v = modalEl.querySelector('#f-once').value
       if (!v) { alert('Pick the first run date/time.'); return }
-      schedule = { kind: 'repeat', n, unit, at: new Date(v).toISOString() }
+      schedule = { kind:'repeat', n, unit, at:new Date(v).toISOString(), maxLateMinutes }
     } else {
       schedule = { kind: 'at-next-reset' }
     }
+    if (editing && task.schedule?.kind === schedule.kind && localAt &&
+        modalEl.querySelector('#f-once').value === localAt && schedule.at && task.schedule.at) schedule.at = task.schedule.at
     const payload = {
       title: modalEl.querySelector('#f-title').value.trim(),
       prompt,
       mode,
-      sessionId: mode === 'fresh' ? null : pickedSession,
+      sessionId: mode === 'fresh' ? null : selectedSession,
       projectPath: modalEl.querySelector('#f-project').value.trim(),
       model: taskModel || null,
       effort: modalEl.querySelector('#f-effort').value || null,
-      chrome: modalEl.querySelector('#f-chrome').checked,
+      recovery: modalEl.querySelector('#f-recovery').value,
+      noFallback: modalEl.querySelector('#f-lock').checked,
+      chrome: !isCodex(taskModel) && modalEl.querySelector('#f-chrome').checked,
       schedule,
     }
-    if (editing) await window.relay.update(task.id, { ...payload, status: 'scheduled' })
-    else await window.relay.create(payload)
-    closeModal()
-    await refresh()
+    const submit = modalEl.querySelector('#f-submit')
+    submit.disabled = true
+    try {
+      const expected = editing ? {status:task.status,lastRunAt:task.lastRunAt,schedule:task.schedule} : null
+      const result = editing ? await window.relay.update(task.id, payload, expected) : await window.relay.create(payload)
+      if (result?.error) { alert(result.error); return }
+      if (submit.isConnected) closeModal()
+      if (!editing) { view = 0; provider.value = ''; search.value = '' }
+      await refresh()
+    } catch(e) { alert(e.message) }
+    finally { submit.disabled = false }
   })
 }
 
@@ -528,8 +626,8 @@ async function openWelcome() {
   const loggedIn = api && !api.error
 
   openModal(`
-    <h2 style="margin-bottom:6px">Welcome to Claude Relay</h2>
-    <p style="color:var(--subtle);margin:0 0 18px">Quick setup — takes about a minute.</p>
+    <h2 style="margin-bottom:6px">Welcome to /relay</h2>
+    <p style="color:var(--subtle);margin:0 0 18px">Install and sign in to Claude Code or Codex on this PC. The Claude usage and skill steps below are optional for Codex.</p>
 
     <div class="field">
       <label>1 · Log in to Claude</label>
@@ -538,7 +636,7 @@ async function openWelcome() {
           ? `<div style="color:var(--green);font-weight:600;padding:4px 0">✓ Logged in</div>`
           : `<button class="btn primary" id="welcome-login-btn">Log in to Claude</button>`}
       </div>
-      <div class="hint">Lets Claude Relay read your exact session and weekly usage from Claude.ai.</div>
+      <div class="hint">Lets /relay read your exact session and weekly usage from Claude.ai.</div>
     </div>
 
     <div class="field">
@@ -552,7 +650,7 @@ async function openWelcome() {
 
     <div class="field">
       <label>3 · Disable Extended usage in Claude.ai</label>
-      <div class="hint">In your Claude.ai account settings, turn off <b>Extended usage</b> — otherwise Claude will spend credits past the free limit even while Claude Relay is paused waiting for a reset.</div>
+      <div class="hint">In your Claude.ai account settings, turn off <b>Extended usage</b> — otherwise Claude will spend credits past the free limit even while /relay is paused waiting for a reset.</div>
     </div>
 
     <div class="field">
@@ -563,7 +661,7 @@ async function openWelcome() {
     </div>
 
     <div class="note" style="border-left-color:var(--red);margin-top:4px">
-      <b style="color:var(--text)">Before you queue tasks:</b> /relay runs Claude Code unattended with <code>--dangerously-skip-permissions</code> — this is required for headless sessions to edit files, run commands, and commit code without stopping to ask. Only queue prompts you trust, and make sure any sensitive or unbacked work in your project folders is backed up before running tasks.
+      <b style="color:var(--text)">Before you queue tasks</b><br>Autonomous execution is on by default. Claude Code skips permission prompts and Codex bypasses approvals and its sandbox. Use trusted tasks and folders only. Review Settings before scheduling.
     </div>
 
     <div class="modal-actions">
@@ -685,11 +783,11 @@ async function openSettings() {
     </div>
     <div class="field">
       <label class="toggle"><input type="checkbox" id="s-auto" ${s.autoResumeOnLimit ? 'checked' : ''}/> Auto-resume when limit is hit</label>
-      <div class="note">When a running task is stopped by a session or weekly usage limit, Relay automatically re-schedules it to resume at the exact moment that limit resets — no action needed.</div>
+      <div class="note">Relay can queue a continuation after a Claude limit. A Codex-only limit has no Claude reset clock. Jobs using Agent recovery opt out of automatic retries.</div>
     </div>
     <div class="field">
       <label class="toggle"><input type="checkbox" id="s-fallback" ${s.fallbackOnLimit !== false ? 'checked' : ''}/> Fall back to the other subscription on a limit</label>
-      <div class="note">Claude on cooldown → the task retries on Codex; Codex on cooldown → it retries on Claude. Only if both are limited does Relay pause it until the reset. The fallback starts a fresh session in the same folder and is told to continue the partial work.</div>
+      <div class="note">Send the prompt to the other CLI in the same folder after a limit. The fallback starts a fresh session. Lock the provider on sensitive jobs. Agent recovery disables fallback.</div>
       <div class="row" style="margin-top:8px">
         <div class="field" style="margin-bottom:0;flex:1">
           <label style="font-size:11.5px">Claude limited → run on</label>
@@ -703,13 +801,13 @@ async function openSettings() {
     </div>
     <div class="field">
       <label class="toggle"><input type="checkbox" id="s-ext" ${s.allowExtendedUsage ? 'checked' : ''}/> Allow extended (paid) usage</label>
-      <div class="note">ON: tasks run past your free limit and may spend credits. OFF: Relay pauses auto-runs at the threshold below and waits for the reset.</div>
+      <div class="note">When off, live Claude usage at the threshold defers repeats and reset jobs. One-time jobs and manual runs can still spend credits.</div>
       <div class="note" style="border-left-color:#e3b341;margin-top:6px">⚠ For this to prevent credit spending you must also disable <b>Extended usage</b> in your Claude.ai account settings — Relay cannot enforce this on its own.</div>
     </div>
     <div class="field"><label>Pause auto-runs at session % <span style="color:var(--muted);font-weight:400">(when extended usage is off)</span></label><input type="number" id="s-pause" min="1" max="100" value="${esc(s.pauseAtPct || 100)}" /></div>
     <div class="field">
       <label class="toggle"><input type="checkbox" id="s-skip" ${s.skipPermissions !== false ? 'checked' : ''}/> Autonomous execution (skip permission prompts)</label>
-      <div class="note" style="border-left-color:var(--red)">ON: tasks run with <b>--dangerously-skip-permissions</b> — they can edit/run/<b>commit</b> unattended, with no approval gate. This is what makes tasks complete seamlessly. They run in the task's cwd and commit to git (reviewable/revertible), but only queue prompts you trust.</div>
+      <div class="note" style="border-left-color:var(--red)">When enabled, Claude Code skips permission prompts and Codex bypasses approvals and its sandbox. Tasks can run commands, edit files and commit changes unattended. Only schedule trusted work.</div>
     </div>
     <div class="field">
       <label class="toggle"><input type="checkbox" id="s-launch" ${launchAtLogin ? 'checked' : ''}/> Launch at login</label>
@@ -729,13 +827,13 @@ async function openSettings() {
       <summary style="cursor:pointer;font-weight:650;font-size:13px;color:var(--subtle)">Security &amp; privacy</summary>
       <div style="margin-top:12px;display:flex;flex-direction:column;gap:10px;font-size:12.5px;color:var(--subtle)">
         <div><b style="color:var(--text)">What does "skip permissions" mean?</b><br>
-        Tasks run with <code>--dangerously-skip-permissions</code> — Claude Code can edit files, run commands, and commit code with no approval gate. Only queue prompts you trust. You can turn this off in Settings if you want to supervise each run.</div>
+        The CLI can act without asking. Disabling this option removes Relay’s bypass flags. An unattended job may then stop for approval.</div>
         <div><b style="color:var(--text)">Can other people on my machine see my tasks?</b><br>
         Yes. Tasks and settings are stored in a plain JSON file in the app's data folder. Anyone with access to your machine can read or modify them. Treat your machine access accordingly.</div>
-        <div><b style="color:var(--text)">Why does Claude Relay access my Claude.ai session?</b><br>
-        To read your exact usage % and reset times directly from Claude.ai. This data is only sent back to Claude.ai — never stored or shared elsewhere.</div>
-        <div><b style="color:var(--text)">Does Claude Relay send my prompts anywhere?</b><br>
-        No. Prompts go directly to the Claude Code CLI on your machine. Claude Relay is a local scheduler only — no cloud component, no telemetry.</div>
+        <div><b style="color:var(--text)">Why does /relay access my Claude.ai session?</b><br>
+        To display usage and estimate reset times. If configured, the optional Interlinked integration can also sync usage.</div>
+        <div><b style="color:var(--text)">Where do prompts go?</b><br>
+        Relay passes the prompt to the selected CLI, which can send it to its provider. Fallback can use a second provider. Task data and logs are stored locally. If enabled, Interlinked can also receive titles, prompt excerpts and results.</div>
       </div>
     </details>
     <div class="modal-actions">
@@ -819,6 +917,6 @@ document.getElementById('updatePill').addEventListener('click', () => {
   window.relay.installUpdate()
 })
 refresh().then(() => { if (!SETTINGS.hasSeenWelcome) openWelcome() })
-// 30s polling — each refresh is a live claude.ai API call; 5s was ~35k requests/day from an idle
-// tray app. Countdowns show minutes, so 30s staleness is invisible; store changes push instantly.
-setInterval(refreshUsage, 30000)
+refreshUsage()
+// Store changes never trigger a usage API call.
+setInterval(() => { refreshUsage(); render() }, 30000)

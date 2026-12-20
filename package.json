@@ -1,7 +1,7 @@
 {
   "name": "claude-relay",
-  "version": "0.4.53",
-  "description": "Schedule prompts into local Claude Code sessions and auto-resume work across session limits.",
+  "version": "0.5.0",
+  "description": "Schedule recurring Claude Code and Codex jobs, track runs and control recovery.",
   "main": "main.js",
   "author": "Patrick",
   "license": "MIT",
@@ -13,8 +13,8 @@
     "build": "set ELECTRON_BUILDER_CACHE=.cache && electron-builder --win",
     "publish": "set ELECTRON_BUILDER_CACHE=.cache && electron-builder --win --publish always",
     "publish-retry": "node scripts/build-publish.js",
-    "check": "node --check main.js && node --check preload.js && node --check src/paths.js && node --check src/store.js && node --check src/sessions.js && node --check src/usage.js && node --check src/executor.js && node --check src/scheduler.js && node --check src/tracker.js && node --check scripts/relay.js && node --check scripts/relay-statusline.js && node --check renderer/app.js && node test/run.js",
-    "test": "node test/run.js"
+    "check": "node --check main.js && node --check preload.js && node --check src/paths.js && node --check src/store.js && node --check src/sessions.js && node --check src/usage.js && node --check src/executor.js && node --check src/scheduler.js && node --check src/tracker.js && node --check scripts/relay.js && node --check scripts/relay-statusline.js && node --check renderer/app.js && node test/run.js && node --test test/queue.test.js",
+    "test": "node test/run.js && node --test test/queue.test.js"
   },
   "build": {
     "appId": "au.sojournly.relay",
@@ -33,8 +33,19 @@
     },
     "nsis": {
       "oneClick": true,
-      "runAfterFinish": true
-    }
+      "runAfterFinish": true,
+      "artifactName": "Relay-Setup-${version}.${ext}"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**",
+      "renderer/**",
+      "scripts/**",
+      "assets/**",
+      "package.json",
+      "LICENSE*"
+    ]
   },
   "dependencies": {
     "electron-updater": "^6.8.9"

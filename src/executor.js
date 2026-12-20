@@ -6,12 +6,13 @@ const fs = require('fs')
 const path = require('path')
 const os = require('os')
 const { logsDir } = require('./paths')
+const { configDirEnv, claudeRoot } = require('../scripts/claude-root')
 
 // Fallback only: find the Claude session a task created by scanning ~/.claude/projects/ for the
 // most-recently-modified .jsonl newer than taskStartMs. Heuristic — can pick the WRONG conversation
 // if another session is active at the same time. Used only if an assigned --session-id wasn't honoured.
 function findResultSession(taskStartMs) {
-  const root = path.join(os.homedir(), '.claude', 'projects')
+  const root = path.join(claudeRoot(), 'projects')
   let best = null
   try {
     for (const proj of fs.readdirSync(root, { withFileTypes: true })) {
@@ -83,7 +84,7 @@ const FALLBACK_NOTE = 'Note: this task was started by another AI agent that stop
   'Any partial work is in this directory — check git status and recent files, and continue from ' +
   'where it stopped rather than starting over.\n\nTask:\n'
 function fallbackFor(task, settings) {
-  if (settings.fallbackOnLimit === false || task.noFallback) return null // noFallback: task must stay on its provider
+  if (settings.fallbackOnLimit === false || task.noFallback || task.recovery === 'agent') return null
   const toCodex = !isCodexModel(task.model)
   if (toCodex && task.chrome) return null // Codex has no Chrome tools: a browser task waits for the Claude reset
   const model = toCodex ? settings.fallbackCodexModel : settings.fallbackClaudeModel
@@ -108,6 +109,7 @@ function resumeTaskFor(task, at, resumeCount, id, nowIso) {
     model: task.model || null,
     effort: task.effort || null,
     noFallback: !!task.noFallback,
+    recovery: task.recovery || 'inherit',
     chrome: !!task.chrome,
     schedule: { kind: 'once', at },
     status: 'scheduled',
@@ -189,15 +191,6 @@ function scrubSecrets(env) {
 }
 
 // Optional second Claude config dir. A one-line selector file in the home dir (~/.claude-account) holds
-// "a" or "b"; "b" runs Claude with CLAUDE_CONFIG_DIR=~/.claude-b, anything else (or no file) leaves the
-// env exactly as it was, so the default config dir is used. Read on every run, so a switch reaches the
-// next run without restarting the app. Returns a new env; never mutates the input.
-function configDirEnv(env, home = os.homedir()) {
-  let pick = ''
-  try { pick = fs.readFileSync(path.join(home, '.claude-account'), 'utf8').trim().toLowerCase() } catch { /* missing = a */ }
-  return pick === 'b' ? { ...env, CLAUDE_CONFIG_DIR: path.join(home, '.claude-b') } : env
-}
-
 // Kill the whole process tree. On Windows we spawn via cmd.exe (shell:true), so child.kill()
 // only kills the shell and leaves the claude process running headless — taskkill /T gets the tree.
 function killTree(child) {
@@ -293,10 +286,10 @@ function runTask(task, opts = {}) {
       // Deterministic: the session we pinned (fresh) or continued (resume). A forked resume
       // writes to a NEW id only the heuristic can find. Last resort otherwise — so the
       // resume chain stays on the originating session.
-      const resultSessionId = assignSessionId
-        || (codex ? codexSessionId || task.sessionId : null)
-        || (task.forkSession ? findResultSession(taskStartMs) : task.sessionId)
-        || findResultSession(taskStartMs)
+      // A missing Codex header must never attach an unrelated Claude conversation.
+      const resultSessionId = codex
+        ? codexSessionId || (task.mode === 'resume-full' ? task.sessionId : null)
+        : assignSessionId || (!task.forkSession && task.sessionId) || findResultSession(taskStartMs)
       if (!logStream.writableEnded) {
         logStream.write(`\n\n[exit ${code}] status=${status}${limit.resetHint ? ` resetHint=${limit.resetHint}` : ''}\n`)
         if (resultSessionId) logStream.write(`# session: ${resultSessionId}\n`)
