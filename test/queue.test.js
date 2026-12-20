@@ -179,3 +179,22 @@ test('an unexpected launch error records a failure and preserves the next repeat
   assert.equal(task.status,'scheduled')
   assert.ok(Date.parse(task.schedule.at)>Date.now())
 })
+test('session lookup and CLI resume current use the same selected Claude profile as execution',t=>{
+  const home=fs.mkdtempSync(path.join(require('os').tmpdir(),'relay-profile-'))
+  t.after(()=>fs.rmSync(home,{recursive:true,force:true}))
+  const env={...process.env,HOME:home,USERPROFILE:home,APPDATA:home,XDG_CONFIG_HOME:home}
+  delete env.CLAUDE_CONFIG_DIR
+  fs.writeFileSync(path.join(home,'.claude-account'),'b')
+  for(const [dir,id] of [['.claude','first'],['.claude-b','second']]){
+    const base=path.join(home,dir)
+    fs.mkdirSync(path.join(base,'projects','demo'),{recursive:true})
+    fs.mkdirSync(path.join(base,'sessions'))
+    fs.writeFileSync(path.join(base,'projects','demo',id+'.jsonl'),'{}')
+    fs.writeFileSync(path.join(base,'sessions','1.json'),JSON.stringify({sessionId:id}))
+  }
+  const run=(...args)=>require('child_process').spawnSync(process.execPath,args,{env,encoding:'utf8'})
+  const check=run('-e',"const s=require("+JSON.stringify(require.resolve('../src/sessions'))+");console.log([!!s.transcriptMtime('first'),!!s.transcriptMtime('second'),...s.activeSessionIds().keys()].join(','))")
+  assert.equal(check.stdout.trim(),'false,true,second',check.stderr)
+  const receipt=run(require.resolve('../scripts/relay.js'),'schedule','--model','claude-sonnet-5-5','--effort','high','--at','+20m','--prompt','test','--resume','current')
+  assert.match(receipt.stdout,/session second/)
+})

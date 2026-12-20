@@ -391,14 +391,14 @@ document.addEventListener('contextmenu', (e) => {
 window.relay.onCtxAction(handleTaskAction)
 
 // ── modal plumbing ──────────────────────────────────────────────────────────
-function openModal(html) { modalEl.innerHTML = html; modalHost.hidden = false }
+function openModal(html) { modalEl.innerHTML = html; modalHost.hidden = false; modalEl.scrollTop = 0 }
 function closeModal() { modalHost.hidden = true; modalEl.innerHTML = '' }
 modalHost.addEventListener('click', (e) => { if (e.target.dataset.close !== undefined) closeModal() })
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !modalHost.hidden) closeModal() })
 
 // ── session list HTML (shared by new + edit modals) ─────────────────────────
 function sessionListHtml(sessions, pickedId) {
-  if (!sessions.length) return `<div class="session-item">No Claude Code sessions found in ~/.claude/projects</div>`
+  if (!sessions.length) return `<div class="session-item">No conversations found for this Claude profile</div>`
   return sessions.map(s => {
     const proj = s.cwd || s.project || s.sessionId.slice(0, 8)
     const branchBadge = s.branch ? `<span class="si-branch">${esc(s.branch)}</span>` : ''
@@ -421,7 +421,7 @@ document.getElementById('newBtn').addEventListener('click', () => openTaskModal(
 
 async function openTaskModal(task = null) {
   const editing = !!task
-  const sessions = await window.relay.listSessions()
+  const sessions = await window.relay.listSessions().catch(() => [])
   let mode = (task && task.mode) || 'fresh'
   let scheduleKind = task?.schedule?.kind || 'repeat'
   let pickedSession = task && !isCodex(task.model) ? task.sessionId : null
@@ -626,8 +626,8 @@ async function openWelcome() {
   const loggedIn = api && !api.error
 
   openModal(`
-    <h2 style="margin-bottom:6px">Welcome to Claude Relay</h2>
-    <p style="color:var(--subtle);margin:0 0 18px">Quick setup — takes about a minute.</p>
+    <h2 style="margin-bottom:6px">Welcome to /relay</h2>
+    <p style="color:var(--subtle);margin:0 0 18px">Install and sign in to Claude Code or Codex on this PC. The Claude usage and skill steps below are optional for Codex.</p>
 
     <div class="field">
       <label>1 · Log in to Claude</label>
@@ -636,7 +636,7 @@ async function openWelcome() {
           ? `<div style="color:var(--green);font-weight:600;padding:4px 0">✓ Logged in</div>`
           : `<button class="btn primary" id="welcome-login-btn">Log in to Claude</button>`}
       </div>
-      <div class="hint">Lets Claude Relay read your exact session and weekly usage from Claude.ai.</div>
+      <div class="hint">Lets /relay read your exact session and weekly usage from Claude.ai.</div>
     </div>
 
     <div class="field">
@@ -650,7 +650,7 @@ async function openWelcome() {
 
     <div class="field">
       <label>3 · Disable Extended usage in Claude.ai</label>
-      <div class="hint">In your Claude.ai account settings, turn off <b>Extended usage</b> — otherwise Claude will spend credits past the free limit even while Claude Relay is paused waiting for a reset.</div>
+      <div class="hint">In your Claude.ai account settings, turn off <b>Extended usage</b> — otherwise Claude will spend credits past the free limit even while /relay is paused waiting for a reset.</div>
     </div>
 
     <div class="field">
@@ -661,7 +661,7 @@ async function openWelcome() {
     </div>
 
     <div class="note" style="border-left-color:var(--red);margin-top:4px">
-      <b style="color:var(--text)">Before you queue tasks:</b> /relay runs Claude Code unattended with <code>--dangerously-skip-permissions</code> — this is required for headless sessions to edit files, run commands, and commit code without stopping to ask. Only queue prompts you trust, and make sure any sensitive or unbacked work in your project folders is backed up before running tasks.
+      <b style="color:var(--text)">Before you queue tasks</b><br>Autonomous execution is on by default. Claude Code skips permission prompts and Codex bypasses approvals and its sandbox. Use trusted tasks and folders only. Review Settings before scheduling.
     </div>
 
     <div class="modal-actions">
@@ -783,11 +783,11 @@ async function openSettings() {
     </div>
     <div class="field">
       <label class="toggle"><input type="checkbox" id="s-auto" ${s.autoResumeOnLimit ? 'checked' : ''}/> Auto-resume when limit is hit</label>
-      <div class="note">When a running task is stopped by a session or weekly usage limit, Relay automatically re-schedules it to resume at the exact moment that limit resets — no action needed.</div>
+      <div class="note">Relay can queue a continuation after a Claude limit. A Codex-only limit has no Claude reset clock. Jobs using Agent recovery opt out of automatic retries.</div>
     </div>
     <div class="field">
       <label class="toggle"><input type="checkbox" id="s-fallback" ${s.fallbackOnLimit !== false ? 'checked' : ''}/> Fall back to the other subscription on a limit</label>
-      <div class="note">Claude on cooldown → the task retries on Codex; Codex on cooldown → it retries on Claude. Only if both are limited does Relay pause it until the reset. The fallback starts a fresh session in the same folder and is told to continue the partial work.</div>
+      <div class="note">Send the prompt to the other CLI in the same folder after a limit. The fallback starts a fresh session. Lock the provider on sensitive jobs. Agent recovery disables fallback.</div>
       <div class="row" style="margin-top:8px">
         <div class="field" style="margin-bottom:0;flex:1">
           <label style="font-size:11.5px">Claude limited → run on</label>
@@ -801,13 +801,13 @@ async function openSettings() {
     </div>
     <div class="field">
       <label class="toggle"><input type="checkbox" id="s-ext" ${s.allowExtendedUsage ? 'checked' : ''}/> Allow extended (paid) usage</label>
-      <div class="note">ON: tasks run past your free limit and may spend credits. OFF: Relay pauses auto-runs at the threshold below and waits for the reset.</div>
+      <div class="note">When off, live Claude usage at the threshold defers repeats and reset jobs. One-time jobs and manual runs can still spend credits.</div>
       <div class="note" style="border-left-color:#e3b341;margin-top:6px">⚠ For this to prevent credit spending you must also disable <b>Extended usage</b> in your Claude.ai account settings — Relay cannot enforce this on its own.</div>
     </div>
     <div class="field"><label>Pause auto-runs at session % <span style="color:var(--muted);font-weight:400">(when extended usage is off)</span></label><input type="number" id="s-pause" min="1" max="100" value="${esc(s.pauseAtPct || 100)}" /></div>
     <div class="field">
       <label class="toggle"><input type="checkbox" id="s-skip" ${s.skipPermissions !== false ? 'checked' : ''}/> Autonomous execution (skip permission prompts)</label>
-      <div class="note" style="border-left-color:var(--red)">ON: tasks run with <b>--dangerously-skip-permissions</b> — they can edit/run/<b>commit</b> unattended, with no approval gate. This is what makes tasks complete seamlessly. They run in the task's cwd and commit to git (reviewable/revertible), but only queue prompts you trust.</div>
+      <div class="note" style="border-left-color:var(--red)">When enabled, Claude Code skips permission prompts and Codex bypasses approvals and its sandbox. Tasks can run commands, edit files and commit changes unattended. Only schedule trusted work.</div>
     </div>
     <div class="field">
       <label class="toggle"><input type="checkbox" id="s-launch" ${launchAtLogin ? 'checked' : ''}/> Launch at login</label>
@@ -827,13 +827,13 @@ async function openSettings() {
       <summary style="cursor:pointer;font-weight:650;font-size:13px;color:var(--subtle)">Security &amp; privacy</summary>
       <div style="margin-top:12px;display:flex;flex-direction:column;gap:10px;font-size:12.5px;color:var(--subtle)">
         <div><b style="color:var(--text)">What does "skip permissions" mean?</b><br>
-        Tasks run with <code>--dangerously-skip-permissions</code> — Claude Code can edit files, run commands, and commit code with no approval gate. Only queue prompts you trust. You can turn this off in Settings if you want to supervise each run.</div>
+        The CLI can act without asking. Disabling this option removes Relay’s bypass flags. An unattended job may then stop for approval.</div>
         <div><b style="color:var(--text)">Can other people on my machine see my tasks?</b><br>
         Yes. Tasks and settings are stored in a plain JSON file in the app's data folder. Anyone with access to your machine can read or modify them. Treat your machine access accordingly.</div>
-        <div><b style="color:var(--text)">Why does Claude Relay access my Claude.ai session?</b><br>
-        To read your exact usage % and reset times directly from Claude.ai. This data is only sent back to Claude.ai — never stored or shared elsewhere.</div>
-        <div><b style="color:var(--text)">Does Claude Relay send my prompts anywhere?</b><br>
-        No. Prompts go directly to the Claude Code CLI on your machine. Claude Relay is a local scheduler only — no cloud component, no telemetry.</div>
+        <div><b style="color:var(--text)">Why does /relay access my Claude.ai session?</b><br>
+        To display usage and estimate reset times. If configured, the optional Interlinked integration can also sync usage.</div>
+        <div><b style="color:var(--text)">Where do prompts go?</b><br>
+        Relay passes the prompt to the selected CLI, which can send it to its provider. Fallback can use a second provider. Task data and logs are stored locally. If enabled, Interlinked can also receive titles, prompt excerpts and results.</div>
       </div>
     </details>
     <div class="modal-actions">

@@ -21,7 +21,7 @@ jobs:
       - run: npx --no-install electron-builder --win --publish never
       - name: Verify packaged app and update files
         run: |
-          node -e "const fs=require('fs'),a=require('@electron/asar'),f='dist/win-unpacked/resources/app.asar'; for(const p of ['main.js','preload.js','renderer/index.html','renderer/app.js','renderer/styles.css','src/scheduler.js','src/executor.js','scripts/relay.js','scripts/effort.js','scripts/relay-statusline.js']) require('assert').deepStrictEqual(a.extractFile(f,p),fs.readFileSync(p))"
+          node -e "const fs=require('fs'),a=require('@electron/asar'),f='dist/win-unpacked/resources/app.asar'; for(const p of ['main.js','preload.js','renderer/index.html','renderer/app.js','renderer/styles.css','src/scheduler.js','src/executor.js','scripts/relay.js','scripts/effort.js','scripts/claude-root.js','scripts/relay-statusline.js']) require('assert').deepStrictEqual(a.extractFile(f,p),fs.readFileSync(p))"
           $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
           $file = "Relay-Setup-$version.exe"
           $manifest = Get-Content -Raw dist/latest.yml

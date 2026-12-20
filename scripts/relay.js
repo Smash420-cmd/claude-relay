@@ -20,8 +20,7 @@ function userDataDir() {
 }
 const STORE = path.join(userDataDir(), 'relay-data.json')
 const USAGE = path.join(os.homedir(), '.relay', 'usage.json')
-const CLAUDE_PROJECTS = path.join(os.homedir(), '.claude', 'projects')
-const CLAUDE_SESSIONS = path.join(os.homedir(), '.claude', 'sessions')
+const { claudeRoot } = require('./claude-root')
 
 // ── store ──
 // Corruption never silently becomes an empty store (a follow-up save would wipe
@@ -74,6 +73,7 @@ function uid() { return Date.now().toString(36) + Math.random().toString(36).sli
 
 function currentSessionId() {
   try {
+    const CLAUDE_SESSIONS = path.join(claudeRoot(),'sessions')
     let best = null
     for (const f of fs.readdirSync(CLAUDE_SESSIONS)) {
       if (!f.endsWith('.json')) continue
@@ -84,6 +84,7 @@ function currentSessionId() {
 }
 function findSessionCwd(id) {
   try {
+    const CLAUDE_PROJECTS = path.join(claudeRoot(),'projects')
     for (const p of fs.readdirSync(CLAUDE_PROJECTS, { withFileTypes: true })) {
       if (!p.isDirectory()) continue
       const fp = path.join(CLAUDE_PROJECTS, p.name, id + '.jsonl')

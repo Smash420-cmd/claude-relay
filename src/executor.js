@@ -6,12 +6,13 @@ const fs = require('fs')
 const path = require('path')
 const os = require('os')
 const { logsDir } = require('./paths')
+const { configDirEnv, claudeRoot } = require('../scripts/claude-root')
 
 // Fallback only: find the Claude session a task created by scanning ~/.claude/projects/ for the
 // most-recently-modified .jsonl newer than taskStartMs. Heuristic — can pick the WRONG conversation
 // if another session is active at the same time. Used only if an assigned --session-id wasn't honoured.
 function findResultSession(taskStartMs) {
-  const root = path.join(os.homedir(), '.claude', 'projects')
+  const root = path.join(claudeRoot(), 'projects')
   let best = null
   try {
     for (const proj of fs.readdirSync(root, { withFileTypes: true })) {
@@ -190,15 +191,6 @@ function scrubSecrets(env) {
 }
 
 // Optional second Claude config dir. A one-line selector file in the home dir (~/.claude-account) holds
-// "a" or "b"; "b" runs Claude with CLAUDE_CONFIG_DIR=~/.claude-b, anything else (or no file) leaves the
-// env exactly as it was, so the default config dir is used. Read on every run, so a switch reaches the
-// next run without restarting the app. Returns a new env; never mutates the input.
-function configDirEnv(env, home = os.homedir()) {
-  let pick = ''
-  try { pick = fs.readFileSync(path.join(home, '.claude-account'), 'utf8').trim().toLowerCase() } catch { /* missing = a */ }
-  return pick === 'b' ? { ...env, CLAUDE_CONFIG_DIR: path.join(home, '.claude-b') } : env
-}
-
 // Kill the whole process tree. On Windows we spawn via cmd.exe (shell:true), so child.kill()
 // only kills the shell and leaves the claude process running headless — taskkill /T gets the tree.
 function killTree(child) {
