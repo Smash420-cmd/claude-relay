@@ -89,6 +89,8 @@ Requires **"/relay-autoresume — self-schedule on session limit"** to be enable
 
 Use `relay models` or `relay models --json` to see IDs and effort levels. New task, Settings and fallback menus use the same catalogue. Relay reads visible models from the Codex cache on this PC whenever you open a picker. Without a usable cache, the bundled list includes GPT-6.3 Astra, GPT-6.2 Astra, GPT-6.2 Sol and GPT-6.1 Terra. Existing tasks keep their saved model even if it leaves the list.
 
+Select **Fable 5.2** under **Max plan** or use `--model claude-fable-5-2` with `--effort low`, `medium` or `high`. Relay leaves the default unchanged.
+
 For Haiku 5.5, use `--model claude-haiku-5-5` and omit effort. Persistent effort is available on supported Codex models. Relay’s 45-minute run limit still applies.
 
 ## Queue work from a terminal
