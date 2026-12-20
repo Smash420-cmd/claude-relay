@@ -603,6 +603,7 @@ changes without warning and can burn the 5-hour allowance on a premium model.
 | \`claude-opus-5-5\` | low, **medium** (default), high |
 | \`claude-sonnet-5-5\` | low, medium, high, xhigh, max |
 | \`claude-haiku-5-5\`, \`claude-haiku-4-5-20251001\` | **none** — omit \`--effort\` |
+| \`claude-fable-5-2\` | low, medium, high — **Max plan only**, burns the premium weekly allowance fast. Don't pick it unless the user asks for it by name. |
 | \`claude-fable-5-1\` | low, medium, high — **Max plan only**, burns the premium weekly allowance fast. Don't pick it unless the user asks for it by name. |
 
 **Opus and Fable (every version) are capped at \`high\`** — the CLI rejects xhigh/max for them.

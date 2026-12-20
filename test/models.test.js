@@ -73,3 +73,24 @@ test('renderer lists the new IDs in task and fallback selectors with their actua
   }
   assert.ok(ctx.modelOptsHtml('gpt-saved').includes('gpt-saved (saved)'))
 })
+
+test('Fable 5.2 stays an explicit Claude choice with the premium effort cap', t=>{
+  const {cli,file}=isolated(t)
+  const id='claude-fable-5-2'
+  fs.writeFileSync(file,JSON.stringify({models:[{slug:'gpt-6.1-sol',visibility:'list'}]}))
+  const rows=JSON.parse(cli('models','--json').stdout)
+  const m=rows.find(row=>row.id===id)
+  assert.ok(m,'Fable 5.2 missing from relay models')
+  assert.equal(m.group,'Max plan')
+  assert.deepEqual(m.effort,['low','medium','high'])
+  assert.equal(require('../scripts/models').BUNDLED[0].id,'')
+  const schedule=level=>cli('schedule','--at','+10m','--prompt','test','--model',id,'--effort',level,'--json')
+  const scheduled=schedule('high')
+  assert.equal(scheduled.status,0,scheduled.stderr)
+  assert.equal(JSON.parse(scheduled.stdout).model,id)
+  assert.notEqual(schedule('xhigh').status,0)
+  const args=buildArgs({model:id,effort:'max'})
+  assert.equal(args[args.indexOf('--model')+1],id)
+  assert.equal(args[args.indexOf('--effort')+1],'high')
+  assert.ok(fs.readFileSync(require.resolve('../main.js'),'utf8').includes(id),'missing from the generated skill')
+})

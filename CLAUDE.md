@@ -160,6 +160,7 @@ $distDir = "C:\Users\pmdse\Documents\relay\dist"
 | `claude-opus-5-5` | Opus 5.5 | Current | low / **medium** (default) / high — **capped at high** |
 | `claude-sonnet-5-5` | Sonnet 5.5 | Current | low / medium / high / **xhigh** / max |
 | `claude-haiku-5-5` / `claude-haiku-4-5-20251001` | Haiku 5.5 / 4.5 | Current / Legacy | **none** — omit effort |
+| `claude-fable-5-2` | Fable 5.2 (Max plan only) | Max plan | low / medium / high — **capped at high** |
 | `claude-fable-5-1` | Fable 5.1 (Max plan only) | Max plan | low / medium / high — **capped at high** |
 | `claude-fable-5` | Fable 5 (Max plan only) | Max plan | low / medium / high — **capped at high** |
 | `gpt-6.3-astra` | GPT-6.3 Astra | Codex (OpenAI) | low … ultra / persistent |

@@ -10,6 +10,7 @@ const BUNDLED = [
   { id: 'claude-sonnet-5-5',          label: 'Sonnet 5.5',                group: 'Current', effort: ['low','medium','high','xhigh','max'] },
   { id: 'claude-haiku-5-5',  label: 'Haiku 5.5',                 group: 'Current', effort: null },
   { id: 'claude-haiku-4-5-20251001',  label: 'Haiku 4.5',                 group: 'Legacy', effort: null },
+  { id: 'claude-fable-5-2',           label: 'Fable 5.2 (Max plan only)', group: 'Max plan', effort: ['low','medium','high'] },
   { id: 'claude-fable-5-1',           label: 'Fable 5.1 (Max plan only)', group: 'Max plan', effort: ['low','medium','high'] },
   { id: 'claude-fable-5',             label: 'Fable 5 (Max plan only)',   group: 'Max plan', effort: ['low','medium','high'] },
   { id: 'gpt-6.3-astra',                label: 'GPT-6.3 Astra',               group: 'Codex (OpenAI)', effort: ['low','medium','high','xhigh','max','ultra','persistent'] },
