@@ -34,7 +34,7 @@ function fixture(overrides = {}) {
     interlinked: { taskStarted:async()=>null, taskFinished:async()=>{} },
     fetchClaudeUsage:async()=>null, isLimitFalsePositive:()=>false, pickResetAt:()=>null,
   }
-  vm.runInNewContext(source.slice(source.indexOf('const LOGIN_RETRY_MS'), source.indexOf('function makeTray()')) +
+  vm.runInNewContext(source.slice(source.indexOf('function historyPatch('), source.indexOf('function makeTray()')) +
     '\nregisterIpc()', ctx)
   return { task, tasks, ctx, runs, call:(op,...args)=>handlers['relay:'+op](null,...args) }
 }
