@@ -201,7 +201,7 @@ function createWindow() {
     const canRunNow = t.status !== 'running' && t.status !== 'paused'
     const canCancel = t.status === 'scheduled' || t.status === 'running'
     const canRetry  = ['failed','stopped','cancelled','interrupted'].includes(t.status)
-    const canResume = ['stopped','failed','interrupted'].includes(t.status)
+    const canResume = !executor.isCodexModel(t.model) && ['stopped','failed','interrupted'].includes(t.status)
     Menu.buildFromTemplate([
       { label: 'Edit', enabled: t.status !== 'running', click: () => send('edit') },
       { type: 'separator' },

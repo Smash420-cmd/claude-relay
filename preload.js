@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('relay', {
   captureSession:(input) => ipcRenderer.invoke('relay:capture-session', input),
   create:        (input) => ipcRenderer.invoke('relay:create', input),
   cancel:        (id) => ipcRenderer.invoke('relay:cancel', id),
+  skipNext:      (id, at) => ipcRenderer.invoke('relay:skip-next', id, at),
   setPaused:     (id, paused) => ipcRenderer.invoke('relay:set-paused', id, paused),
   remove:        (id) => ipcRenderer.invoke('relay:delete', id),
   retry:         (id) => ipcRenderer.invoke('relay:retry', id),
