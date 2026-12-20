@@ -128,7 +128,10 @@ test('an extra run has its own id and leaves the original slot and recovery unto
 })
 test('repeat keeps a bounded outcome history without storing prompts or log text',async()=>{
   const {task,ctx} = fixture({recovery:'agent',schedule:{kind:'repeat',unit:'hours',n:1,at:new Date().toISOString()}})
-  for(let i=0;i<12;i++) await ctx.runDueTask(task)
+  for(let i=0;i<12;i++) {
+    task.schedule.at = new Date(Date.now()-1).toISOString()
+    await ctx.runDueTask(task)
+  }
   assert.equal(task.history.length,10)
   assert.equal(task.history[0].outcome,'stopped')
   assert.equal(task.status,'scheduled')
