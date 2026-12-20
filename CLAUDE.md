@@ -152,16 +152,18 @@ $distDir = "C:\Users\pmdse\Documents\relay\dist"
 
 ## Model + Effort
 
-### Available models (as of 2026-10-01)
+### Bundled models (2026-12-21)
 
 | Model ID | Label | Group | Effort support |
 |----------|-------|-------|---------------|
 | *(empty)* | Default · no `--model` (CLI decides) | — | low / medium / high / max |
 | `claude-opus-5-5` | Opus 5.5 | Current | low / **medium** (default) / high — **capped at high** |
 | `claude-sonnet-5-5` | Sonnet 5.5 | Current | low / medium / high / **xhigh** / max |
-| `claude-haiku-4-5-20251001` | Haiku 4.5 | Current | **none** — effort flag must be omitted |
+| `claude-haiku-5-5` / `claude-haiku-4-5-20251001` | Haiku 5.5 / 4.5 | Current / Legacy | **none** — omit effort |
 | `claude-fable-5-1` | Fable 5.1 (Max plan only) | Max plan | low / medium / high — **capped at high** |
 | `claude-fable-5` | Fable 5 (Max plan only) | Max plan | low / medium / high — **capped at high** |
+| `gpt-6.3-astra` | GPT-6.3 Astra | Codex (OpenAI) | low … ultra / persistent |
+| `gpt-6.2-astra` / `gpt-6.2-sol` / `gpt-6.1-terra` | GPT-6.2 Astra / Sol, GPT-6.1 Terra | Codex (OpenAI) | low … ultra |
 | `gpt-6.1-sol` | GPT-6.1 Sol | Codex (OpenAI) | low … max / **ultra** |
 | `gpt-6-astra` / `gpt-6-sol` | GPT-6 Astra / Sol | Codex (OpenAI) | low … max / **ultra** |
 | `gpt-6-luna` | GPT-6 Luna | Codex (OpenAI) | low … max |
@@ -180,7 +182,7 @@ $distDir = "C:\Users\pmdse\Documents\relay\dist"
 `src/executor.js`) runs via `codex exec` instead of `claude` — effort becomes
 `-c model_reasoning_effort="…"`, skip-permissions becomes `--dangerously-bypass-approvals-and-sandbox`,
 the session id is read back from codex's `session id:` header, and resume uses `codex exec resume <id>`.
-Codex list comes from `~/.codex/models_cache.json` (visibility `list`). `OPENAI_API_KEY` is scrubbed
+Codex choices come from `models_cache.json` under `CODEX_HOME` or `~/.codex` (visibility `list`). With no usable cache Relay uses the bundled table. `OPENAI_API_KEY` is scrubbed
 like every `*_KEY`, so Codex runs on the ChatGPT login. A Codex limit stop is not auto-resumed.
 
 **Limit fallback** (Patrick, 2026-10-02): a run stopped on a usage limit retries ONCE on the other
@@ -207,11 +209,10 @@ Every model × effort combination is smoke-tested by `scripts/test-models.js` �
 
 ### Rules when adding/removing models
 
-1. Update `MODELS` array in `renderer/app.js` (UI dropdowns)
-2. Update the `writeRelaySkill()` function in `main.js` (skill text lists valid model IDs)
-3. Update `~/.claude/commands/relay.md` locally (your own skill — overwritten at next app launch anyway)
-4. Update the model table above in this file
-5. Run `node scripts/test-models.js` to verify all combinations pass
+1. Update `BUNDLED` in `scripts/models.js`. Task, settings, CLI and tests share this list.
+2. Keep `writeRelaySkill()` aligned. App launch refreshes the installed skill.
+3. Update this table. Check `relay models --json` against the local cache.
+4. Run `node scripts/test-models.js --offline` to verify every argument combination. The live check without `--offline` spends provider allowance.
 
 ### Model Availability Notes
 

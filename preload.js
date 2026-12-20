@@ -3,6 +3,7 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('relay', {
+  models:        () => ipcRenderer.invoke('relay:models'),
   list:          () => ipcRenderer.invoke('relay:list'),
   usage:         () => ipcRenderer.invoke('relay:usage'),
   captureSession:(input) => ipcRenderer.invoke('relay:capture-session', input),

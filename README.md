@@ -85,6 +85,12 @@ Requires **"/relay-autoresume — self-schedule on session limit"** to be enable
 
 ---
 
+## Choosing a model
+
+Use `relay models` or `relay models --json` to see IDs and effort levels. New task, Settings and fallback menus use the same catalogue. Relay reads visible models from the Codex cache on this PC whenever you open a picker. Without a usable cache, the bundled list includes GPT-6.3 Astra, GPT-6.2 Astra, GPT-6.2 Sol and GPT-6.1 Terra. Existing tasks keep their saved model even if it leaves the list.
+
+For Haiku 5.5, use `--model claude-haiku-5-5` and omit effort. Persistent effort is available on supported Codex models. Relay’s 45-minute run limit still applies.
+
 ## Queue work from a terminal
 
 For a recurring job managed by an agent, use a unique request key. If a reply is lost, retry with the same key and arguments to get the original ID. Different arguments with that key are rejected. Keys persist until the task is deleted. They prevent duplicate submissions, and do not guarantee that external actions happen exactly once.

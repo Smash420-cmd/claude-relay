@@ -201,10 +201,13 @@ function cmdSchedule(f) {
     process.exit(1)
   }
   if (!haiku && (typeof f.effort !== 'string' || !f.effort)) {
-    console.error('error: --effort is required (low|medium|high|xhigh|max, ultra on Codex). No default — state it.')
+    console.error('error: --effort is required. See relay models for supported levels.')
     process.exit(1)
   }
   const { effortPolicy, EFFORT_ORDER } = require('./effort')
+  if (f.effort === 'persistent' && !require('./models').getModels().some(m=>m.id===f.model && m.effort?.includes('persistent'))) {
+    throw new Error('Persistent effort is unavailable for this model. Check relay models.')
+  }
   const cap = effortPolicy(f.model)
   if (cap && EFFORT_ORDER.indexOf(f.effort) > EFFORT_ORDER.indexOf(cap.max)) {
     console.error(`error: ${f.model} is capped at --effort ${cap.max} — Opus and Fable never run above high.`)
@@ -382,6 +385,11 @@ const { f, pos } = parseFlags(process.argv.slice(2))
 const cmd = pos[0]
 try {
   if (cmd === 'schedule') cmdSchedule(f)
+  else if (cmd === 'models') {
+    const models = require('./models').getModels().filter(m=>m.id)
+    if (f.json) console.log(JSON.stringify(models))
+    else for (const m of models) console.log(m.id, '·', m.effort?.join(', ') || 'omit --effort')
+  }
   else if (cmd === 'list') cmdList(f)
   else if (cmd === 'cancel') cmdCancel(pos[1])
   else if (cmd === 'pause') cmdPause(pos[1], true)
@@ -392,7 +400,8 @@ try {
   else if (cmd === 'log') cmdLog(pos[1])
   else {
     console.log('relay — usage:')
-    console.log('  schedule --prompt "..." --model <claude-sonnet-5-5|claude-opus-5-5|gpt-6-luna|...> --effort <low|medium|high|xhigh|max|ultra(codex) — omit for Haiku> [--mode fresh|resume-full] [--resume <id|current>] [--at next-reset|+30m|<ISO>] [--every 30m|4h|1d|1w] [--cwd <path>] [--title "..."] [--chrome] [--no-fallback]')
+    console.log('  models [--json]      — list model IDs and supported effort levels')
+    console.log('  schedule --prompt "..." --model <claude-sonnet-5-5|claude-opus-5-5|gpt-6-luna|...> --effort <low|medium|high|xhigh|max|ultra|persistent (see relay models) — omit for Haiku> [--mode fresh|resume-full] [--resume <id|current>] [--at next-reset|+30m|<ISO>] [--every 30m|4h|1d|1w] [--cwd <path>] [--title "..."] [--chrome] [--no-fallback]')
   console.log('    --chrome           — give the run Claude-in-Chrome browser tools (off by default)')
   console.log('    --no-fallback      — on a usage limit, wait for the reset instead of retrying on the other provider')
     console.log('    --max-late <min>   — skip late repeats, 0 keeps catch-up enabled')

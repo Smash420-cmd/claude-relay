@@ -602,7 +602,7 @@ changes without warning and can burn the 5-hour allowance on a premium model.
 |---|---|
 | \`claude-opus-5-5\` | low, **medium** (default), high |
 | \`claude-sonnet-5-5\` | low, medium, high, xhigh, max |
-| \`claude-haiku-4-5-20251001\` | **none** — omit \`--effort\` entirely, it errors on Haiku |
+| \`claude-haiku-5-5\`, \`claude-haiku-4-5-20251001\` | **none** — omit \`--effort\` |
 | \`claude-fable-5-1\` | low, medium, high — **Max plan only**, burns the premium weekly allowance fast. Don't pick it unless the user asks for it by name. |
 
 **Opus and Fable (every version) are capped at \`high\`** — the CLI rejects xhigh/max for them.
@@ -611,11 +611,10 @@ Don't set high unless the task needs it.
 **Codex (OpenAI)** — a \`gpt-*\` model runs the task through the Codex CLI (\`codex exec\`) on the user's
 ChatGPT login instead of Claude. Only pick one when the user asks for Codex/GPT by name.
 
-| Model ID | Effort |
-|---|---|
-| \`gpt-6.1-sol\`, \`gpt-6-astra\`, \`gpt-6-sol\`, \`gpt-5.6-sol\`, \`gpt-5.6-terra\` | low, medium, high, xhigh, max, ultra |
-| \`gpt-6-luna\`, \`gpt-5.6-luna\` | low, medium, high, xhigh, max |
-| \`gpt-5.5\` | low, medium, high, xhigh |
+Run \`node ${relayJs} models --json\` before choosing a model. This reads the local
+Codex catalogue when available. Use only listed effort levels. The bundled options
+include \`gpt-6.3-astra\`, \`gpt-6.2-astra\`, \`gpt-6.2-sol\` and \`gpt-6.1-terra\`.
+Persistent effort is opt-in on supported models and does not extend Relay’s 45-minute timeout.
 
 Codex runs ignore \`--chrome\`, and a Codex usage-limit stop is NOT auto-resumed (the reset clock
 Relay tracks is Claude's).
@@ -834,6 +833,7 @@ function queueChange(id, change) {
 }
 
 function registerIpc() {
+  ipcMain.handle('relay:models', () => require('./scripts/models').getModels())
   ipcMain.handle('relay:list', () => store.getTasks())
   ipcMain.handle('relay:usage', () => { try { return tracker.snapshot(store.getSettings()) } catch (e) { return { error: String(e && e.message) } } })
   ipcMain.handle('relay:settings:get', () => store.getSettings())

@@ -55,31 +55,12 @@ function barClass(pct) {
 // Empty id = no --model flag at all, so the Claude CLI picks — and that pick changes
 // without warning between CLI releases. Don't label it with a model name.
 // Opus + Fable are capped at high (Patrick, 2026-09-26) — src/executor.js effortPolicy enforces it.
-const MODELS = [
-  { id: '',                          label: 'Default · no --model (CLI decides)', group: null, effort: ['low','medium','high','max'] },
-  { id: 'claude-opus-5-5',            label: 'Opus 5.5',                  group: 'Current', effort: ['low','medium','high'], def: 'medium' },
-  { id: 'claude-sonnet-5-5',          label: 'Sonnet 5.5',                group: 'Current', effort: ['low','medium','high','xhigh','max'] },
-  { id: 'claude-haiku-4-5-20251001',  label: 'Haiku 4.5',                 group: 'Current', effort: null },
-  { id: 'claude-fable-5-1',           label: 'Fable 5.1 (Max plan only)', group: 'Max plan', effort: ['low','medium','high'] },
-  { id: 'claude-fable-5',             label: 'Fable 5 (Max plan only)',   group: 'Max plan', effort: ['low','medium','high'] },
-  { id: 'gpt-6.1-sol',                label: 'GPT-6.1 Sol',               group: 'Codex (OpenAI)', effort: ['low','medium','high','xhigh','max','ultra'] },
-  { id: 'gpt-6-astra',                label: 'GPT-6 Astra',               group: 'Codex (OpenAI)', effort: ['low','medium','high','xhigh','max','ultra'] },
-  { id: 'gpt-6-sol',                  label: 'GPT-6 Sol',                 group: 'Codex (OpenAI)', effort: ['low','medium','high','xhigh','max','ultra'] },
-  { id: 'gpt-6-luna',                 label: 'GPT-6 Luna',                group: 'Codex (OpenAI)', effort: ['low','medium','high','xhigh','max'] },
-  { id: 'gpt-5.6-sol',                label: 'GPT-5.6 Sol',               group: 'Codex (OpenAI)', effort: ['low','medium','high','xhigh','max','ultra'] },
-  { id: 'gpt-5.6-terra',              label: 'GPT-5.6 Terra',             group: 'Codex (OpenAI)', effort: ['low','medium','high','xhigh','max','ultra'] },
-  { id: 'gpt-5.6-luna',               label: 'GPT-5.6 Luna',              group: 'Codex (OpenAI)', effort: ['low','medium','high','xhigh','max'] },
-  { id: 'gpt-5.5',                    label: 'GPT-5.5',                   group: 'Codex (OpenAI)', effort: ['low','medium','high','xhigh'] },
-  { id: 'claude-opus-5',              label: 'Opus 5',                    group: 'Legacy', effort: ['low','medium','high'] },
-  { id: 'claude-sonnet-5',            label: 'Sonnet 5',                  group: 'Legacy', effort: ['low','medium','high','xhigh','max'] },
-  { id: 'claude-opus-4-8',           label: 'Opus 4.8',              group: 'Legacy',  effort: ['low','medium','high'] },
-  { id: 'claude-opus-4-7',           label: 'Opus 4.7',              group: 'Legacy',  effort: ['low','medium','high'] },
-  { id: 'claude-opus-4-6',           label: 'Opus 4.6',              group: 'Legacy',  effort: ['low','medium','high'] },
-  { id: 'claude-sonnet-4-6',         label: 'Sonnet 4.6',            group: 'Legacy',  effort: ['low','medium','high','max'] },
-  { id: 'claude-sonnet-4-5-20250929',label: 'Sonnet 4.5',            group: 'Legacy',  effort: ['low','medium','high','max'] },
-]
+let MODELS = []
+async function loadModels() {
+  MODELS = await window.relay.models()
+}
 const MODEL_GROUPS = ['Current', 'Max plan', 'Codex (OpenAI)', 'Legacy']
-const EFFORT_LABELS = { low: 'Low — fastest & cheapest', medium: 'Medium', high: 'High (default)', xhigh: 'xHigh — agentic / coding', max: 'Max — highest capability', ultra: 'Ultra — Codex only' }
+const EFFORT_LABELS = { low:'Low', medium:'Medium', high:'High', xhigh:'xHigh', max:'Max', ultra:'Ultra', persistent:'Persistent · 45 min run limit' }
 
 function savedOption(value) {
   return '<option selected value="'+esc(value)+'">'+esc(value)+' (saved)</option>'
@@ -106,9 +87,8 @@ function effortOptsHtml(modelId, selectedEffort) {
   if (!m.effort) return '<option value="">N/A</option>'
   let h = `<option value=""${!selectedEffort ? ' selected' : ''}>Default${m.def ? ` (${m.def})` : ''}</option>`
   if (selectedEffort && !m.effort.includes(selectedEffort)) h += savedOption(selectedEffort)
-  for (const e of ['low','medium','high','xhigh','max','ultra']) {
-    const avail = m.effort.includes(e)
-    h += `<option value="${e}"${avail && selectedEffort === e ? ' selected' : ''}${!avail ? ' disabled' : ''}>${esc(EFFORT_LABELS[e])}</option>`
+  for (const e of m.effort) {
+    h += `<option value="${esc(e)}"${selectedEffort === e ? ' selected' : ''}>${esc(EFFORT_LABELS[e] || e)}</option>`
   }
   return h
 }
@@ -420,6 +400,7 @@ function sessionListHtml(sessions, pickedId) {
 document.getElementById('newBtn').addEventListener('click', () => openTaskModal())
 
 async function openTaskModal(task = null) {
+  await loadModels()
   const editing = !!task
   const sessions = await window.relay.listSessions().catch(() => [])
   let mode = (task && task.mode) || 'fresh'
@@ -729,6 +710,7 @@ function dismissWelcome() {
 document.getElementById('settingsBtn').addEventListener('click', openSettings)
 
 async function openSettings() {
+  await loadModels()
   const s = SETTINGS
   const launchAtLogin = await window.relay.getLoginItem().catch(() => false)
   openModal(`
@@ -740,7 +722,7 @@ async function openSettings() {
       </div>
       <div class="field">
         <label>Default effort</label>
-        <select id="s-effort">${effortOptsHtml(s.defaultModel || '', s.defaultEffort || '')}</select>
+        <select id="s-effort" ${MODELS.find(m=>m.id===s.defaultModel)?.effort === null ? 'disabled' : ''}>${effortOptsHtml(s.defaultModel || '', s.defaultEffort || '')}</select>
         <div class="hint">Tasks can override both per-task. Effort is disabled for Haiku.</div>
       </div>
     </div>
@@ -916,7 +898,7 @@ document.getElementById('updatePill').addEventListener('click', () => {
   if (running.length && !confirm(`${running.length} task(s) still running — installing now will kill them and they will need to be re-armed. Install anyway?`)) return
   window.relay.installUpdate()
 })
-refresh().then(() => { if (!SETTINGS.hasSeenWelcome) openWelcome() })
+loadModels().then(refresh).then(() => { if (!SETTINGS.hasSeenWelcome) openWelcome() })
 refreshUsage()
 // Store changes never trigger a usage API call.
 setInterval(() => { refreshUsage(); render() }, 30000)
