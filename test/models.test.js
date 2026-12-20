@@ -56,3 +56,20 @@ test('persistent can be scheduled only on a model offering it',t=>{
   assert.notEqual(schedule('gpt-6.2-sol').status,0)
   assert.notEqual(schedule('claude-sonnet-5-5').status,0)
 })
+test('renderer lists the new IDs in task and fallback selectors with their actual efforts',()=>{
+  const src=fs.readFileSync(require.resolve('../renderer/app.js'),'utf8')
+  const vm=require('node:vm')
+  const ctx={esc:String,models:require('../scripts/models').BUNDLED}
+  vm.runInNewContext(src.slice(src.indexOf('let MODELS ='),src.indexOf('const usageEl ='))+'\nMODELS=models',ctx)
+  for (const m of ctx.models.filter(x=>x.id)) {
+    assert.ok(ctx.modelOptsHtml('').includes('value="'+m.id+'"'))
+    const codex=m.group==='Codex (OpenAI)'
+    assert.ok(ctx.providerOptsHtml(codex,'').includes('value="'+m.id+'"'))
+    assert.ok(!ctx.providerOptsHtml(!codex,'').includes('value="'+m.id+'"'))
+    const html=ctx.effortOptsHtml(m.id,'')
+    assert.equal(typeof html,'string')
+    for (const level of m.effort || []) assert.ok(html.includes('value="'+level+'"'))
+    assert.equal(html.includes('value="persistent"'),m.id==='gpt-6.3-astra')
+  }
+  assert.ok(ctx.modelOptsHtml('gpt-saved').includes('gpt-saved (saved)'))
+})

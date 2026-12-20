@@ -90,6 +90,7 @@ function effortOptsHtml(modelId, selectedEffort) {
   for (const e of m.effort) {
     h += `<option value="${esc(e)}"${selectedEffort === e ? ' selected' : ''}>${esc(EFFORT_LABELS[e] || e)}</option>`
   }
+  return h
 }
 function syncEffortSelect(effortSel, modelId) {
   const m = MODELS.find(m => m.id === modelId) || MODELS[0]
@@ -721,7 +722,7 @@ async function openSettings() {
       </div>
       <div class="field">
         <label>Default effort</label>
-        <select id="s-effort">${effortOptsHtml(s.defaultModel || '', s.defaultEffort || '')}</select>
+        <select id="s-effort" ${MODELS.find(m=>m.id===s.defaultModel)?.effort === null ? 'disabled' : ''}>${effortOptsHtml(s.defaultModel || '', s.defaultEffort || '')}</select>
         <div class="hint">Tasks can override both per-task. Effort is disabled for Haiku.</div>
       </div>
     </div>
