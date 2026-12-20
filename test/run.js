@@ -675,6 +675,41 @@ async function simLoop(tasks, settings, minutes, { onRun, defer } = {}) {
 }
 const AT0 = '2026-10-02T00:00:00.000Z'
 const asyncChecks = []
+
+check('reset after midnight uses the upcoming boundary, not tomorrow', () => {
+  const reset = scheduler.nextSessionReset('22:00', new Date(2026, 6, 1, 1))
+  assert.strictEqual(reset.getTime(), new Date(2026, 6, 1, 3).getTime())
+})
+
+checkAsync('loop: respect the Codex start made by a fallback earlier in this tick', async () => {
+  const tasks = ['claude-sonnet','gpt-test'].map((model, i) =>
+    ({ id: String(i), model, status: 'scheduled', schedule: { kind: 'once', at: AT0 } }))
+  const runs = await simLoop(tasks, { codexGapHours: 1 }, 62, {
+    onRun(t, now) { if (t.id === '0') t.lastCodexRunAt = new Date(now).toISOString() },
+  })
+  assert.deepStrictEqual(runs, [[0, '0'], [60, '1']])
+})
+
+checkAsync('loop: a pending edit to Codex gets the same pacing as a new Codex job', async () => {
+  const tasks = ['gpt-test','claude-sonnet'].map((model, i) =>
+    ({ id: String(i), model, status: 'scheduled', schedule: { kind: 'once', at: AT0 } }))
+  const runs = await simLoop(tasks, {}, 5, { onRun() { tasks[1].model = 'gpt-test' } })
+  assert.deepStrictEqual(runs, [[0, '0']])
+})
+
+checkAsync('loop: a held backlog does not block newly due work', async () => {
+  const tasks = [0, 0, 1].map((m, i) => ({ id: String(i), status: 'scheduled',
+    schedule: { kind: 'once', at: new Date(Date.parse(AT0) + m * 60000).toISOString() } }))
+  const runs = await simLoop(tasks, { holdUntil: tasks[2].schedule.at }, 4)
+  assert.deepStrictEqual(runs, [[1, '0'], [1, '2'], [2, '1']])
+})
+
+checkAsync('loop: a malformed next-run time cannot start after a mid-tick edit', async () => {
+  const tasks = ['A','B'].map(id => ({ id, status: 'scheduled', schedule: { kind: 'once', at: AT0 } }))
+  const runs = await simLoop(tasks, {}, 4, { onRun() { tasks[1].schedule.at = 'bad' } })
+  assert.deepStrictEqual(runs, [[0, 'A']])
+})
+
 function checkAsync(name, fn) { asyncChecks.push([name, fn]) }
 
 checkAsync('loop: a task cancelled while an earlier one runs does not start from the stale snapshot', async () => {
