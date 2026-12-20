@@ -319,6 +319,9 @@ function taskRow(t) {
   const when = running || !active(t) ? (fmtWhen(t.lastRunAt) || 'No runs') : fmtWhen(s.at) || 'Check schedule'
   const result = active(t) && !running ? (last ? 'Last run '+last : 'No result yet') : (t.lastExitCode != null && !running ? 'Exit '+t.lastExitCode : '')
   const reason = t.lastIssue === 'missing-session' ? 'Conversation unavailable. Choose another session or explicitly start fresh.' :
+    t.lastIssue === 'busy-session' ? 'Skipped because this conversation was active.' :
+    t.lastIssue === 'execution-error' ? 'Run failed. Check the project folder and CLI configuration.' :
+    t.lastIssue === 'late' ? 'Skipped the late run. The next slot stays on schedule.' :
     scheduled && !Number.isFinite(due) ? 'Edit this task to choose a valid start time.' :
     scheduled && codex && codexReady > Math.max(due,Date.now()) ? 'Codex spacing until '+fmtWhen(new Date(codexReady)) :
     waiting && !(Date.parse(SETTINGS.holdUntil)>Date.now()) ? 'Due · awaiting scheduler checks' : ''
@@ -445,6 +448,40 @@ async function openTaskModal(task = null) {
       <textarea id="f-prompt" placeholder="What should the agent do on each run?">${esc(task?.prompt)}</textarea>
     </div>
     <div class="field">
+      <label>When</label>
+      <div class="radio-row" id="f-sched">
+        <button class="radio-chip${scheduleKind === 'repeat' ? ' on' : ''}" data-v="repeat">Repeats</button>
+        <button class="radio-chip${scheduleKind === 'once' ? ' on' : ''}" data-v="once">Once</button>
+        <button class="radio-chip${scheduleKind === 'at-next-reset' ? ' on' : ''}" data-v="at-next-reset">Claude reset (${resetLabel})</button>
+      </div>
+      <div id="f-repeat-wrap"${scheduleKind !== 'repeat' ? ' hidden' : ''} class="repeat-row" style="margin-top:10px">
+        <span class="hint" style="margin:0">Every</span>
+        <input type="number" id="f-repeat-n" min="1" value="${esc(repeatN)}" style="width:70px" />
+        <select id="f-repeat-unit">
+          ${['minutes', 'hours', 'days', 'weeks'].map(u => `<option value="${u}"${u === repeatUnit ? ' selected' : ''}>${u}</option>`).join('')}
+        </select>
+        <span class="hint" style="margin:0">starting</span>
+      </div>
+      <div id="f-once-wrap"${scheduleKind === 'at-next-reset' ? ' hidden' : ''} style="margin-top:10px">
+        <input type="datetime-local" id="f-once" value="${esc(localAt)}" />
+      </div>
+      <div class="late-row" id="late-wrap"${scheduleKind !== 'repeat' ? ' hidden' : ''}>
+        <label for="f-late">Skip if more than</label>
+        <input type="number" id="f-late" min="0" max="999999" value="${esc(task?.schedule?.maxLateMinutes || 0)}" />
+        <span>minutes late · 0 runs when available</span>
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label>Model</label>
+        <select id="f-model">${modelOptsHtml(taskModel)}</select>
+      </div>
+      <div class="field">
+        <label>Effort</label>
+        <select id="f-effort" ${!(MODELS.find(m=>m.id===taskModel)||MODELS[0]).effort ? 'disabled' : ''}>${effortOptsHtml(taskModel, taskEffort)}</select>
+      </div>
+    </div>
+    <div class="field">
       <label>Mode</label>
       <div class="radio-row" id="f-mode">
         <button class="radio-chip${mode === 'fresh' ? ' on' : ''}" data-v="fresh">Fresh session</button>
@@ -464,16 +501,6 @@ async function openTaskModal(task = null) {
         <button class="btn tiny" id="f-browse">Browse…</button>
       </div>
     </div>
-    <div class="row">
-      <div class="field">
-        <label>Model</label>
-        <select id="f-model">${modelOptsHtml(taskModel)}</select>
-      </div>
-      <div class="field">
-        <label>Effort</label>
-        <select id="f-effort" ${!(MODELS.find(m=>m.id===taskModel)||MODELS[0]).effort ? 'disabled' : ''}>${effortOptsHtml(taskModel, taskEffort)}</select>
-      </div>
-    </div>
     <div class="field">
       <label for="f-recovery">Who handles recovery?</label>
       <select id="f-recovery">
@@ -487,28 +514,9 @@ async function openTaskModal(task = null) {
       <label class="toggle"><input type="checkbox" id="f-chrome" ${task && task.chrome ? 'checked' : ''}/> Browser access (Claude in Chrome)</label>
       <div class="hint">Off = no browser tools. On drives your real Chrome profile — logged-in sessions included.</div>
     </div>
-    <div class="field">
-      <label>When</label>
-      <div class="radio-row" id="f-sched">
-        <button class="radio-chip${scheduleKind === 'repeat' ? ' on' : ''}" data-v="repeat">Repeats</button>
-        <button class="radio-chip${scheduleKind === 'once' ? ' on' : ''}" data-v="once">Once</button>
-        <button class="radio-chip${scheduleKind === 'at-next-reset' ? ' on' : ''}" data-v="at-next-reset">Claude reset (${resetLabel})</button>
-      </div>
-      <div id="f-repeat-wrap"${scheduleKind !== 'repeat' ? ' hidden' : ''} class="repeat-row" style="margin-top:10px">
-        <span class="hint" style="margin:0">Every</span>
-        <input type="number" id="f-repeat-n" min="1" value="${esc(repeatN)}" style="width:70px" />
-        <select id="f-repeat-unit">
-          ${['minutes', 'hours', 'days', 'weeks'].map(u => `<option value="${u}"${u === repeatUnit ? ' selected' : ''}>${u}</option>`).join('')}
-        </select>
-        <span class="hint" style="margin:0">starting</span>
-      </div>
-      <div id="f-once-wrap"${scheduleKind === 'at-next-reset' ? ' hidden' : ''} style="margin-top:10px">
-        <input type="datetime-local" id="f-once" value="${esc(localAt)}" />
-      </div>
-    </div>
     <div class="modal-actions">
       <button class="btn ghost" data-close>Cancel</button>
-      <button class="btn primary" id="f-submit">${editing ? 'Save changes' : 'Queue task'}</button>
+      <button class="btn primary" id="f-submit">${editing ? (active(task) ? 'Save changes' : 'Save and schedule') : (scheduleKind === 'repeat' ? 'Schedule repeat' : 'Queue task')}</button>
     </div>
   `)
 
@@ -552,6 +560,8 @@ async function openTaskModal(task = null) {
     modalEl.querySelectorAll('#f-sched .radio-chip').forEach(c => c.classList.toggle('on', c === chip))
     onceWrap.hidden = (scheduleKind === 'at-next-reset')
     modalEl.querySelector('#f-repeat-wrap').hidden = (scheduleKind !== 'repeat')
+    modalEl.querySelector('#late-wrap').hidden = scheduleKind !== 'repeat'
+    if (!editing) modalEl.querySelector('#f-submit').textContent = scheduleKind === 'repeat' ? 'Schedule repeat' : 'Queue task'
   })
 
   modalEl.querySelector('#f-submit').addEventListener('click', async () => {
@@ -565,11 +575,14 @@ async function openTaskModal(task = null) {
       if (!v) { alert('Pick a date/time.'); return }
       schedule = { kind: 'once', at: new Date(v).toISOString() }
     } else if (scheduleKind === 'repeat') {
-      const n = Math.max(1, parseInt(modalEl.querySelector('#f-repeat-n').value, 10) || 1)
+      const n = Number(modalEl.querySelector('#f-repeat-n').value)
+      const maxLateMinutes = Number(modalEl.querySelector('#f-late').value)
+      if (!Number.isInteger(n) || n < 1 || n > 99999) { alert('Choose a repeat interval between 1 and 99999.'); return }
+      if (!Number.isInteger(maxLateMinutes) || maxLateMinutes < 0 || maxLateMinutes > 999999) { alert('Enter a valid number of minutes.'); return }
       const unit = modalEl.querySelector('#f-repeat-unit').value
       const v = modalEl.querySelector('#f-once').value
       if (!v) { alert('Pick the first run date/time.'); return }
-      schedule = { kind: 'repeat', n, unit, at: new Date(v).toISOString() }
+      schedule = { kind:'repeat', n, unit, at:new Date(v).toISOString(), maxLateMinutes }
     } else {
       schedule = { kind: 'at-next-reset' }
     }
@@ -591,7 +604,8 @@ async function openTaskModal(task = null) {
     const submit = modalEl.querySelector('#f-submit')
     submit.disabled = true
     try {
-      const result = editing ? await window.relay.update(task.id, payload) : await window.relay.create(payload)
+      const expected = editing ? {status:task.status,lastRunAt:task.lastRunAt,schedule:task.schedule} : null
+      const result = editing ? await window.relay.update(task.id, payload, expected) : await window.relay.create(payload)
       if (result?.error) { alert(result.error); return }
       if (submit.isConnected) closeModal()
       if (!editing) { view = 0; provider.value = ''; search.value = '' }

@@ -144,3 +144,38 @@ test('a lost explicit Claude conversation never replays the job from scratch',as
   assert.equal(task.status,'failed')
   assert.equal(task.lastIssue,'missing-session')
 })
+test('late repeats skip stale work only when requested, and stay on their original grid',async()=>{
+  for(const maxLateMinutes of [0,15]) {
+    const at = new Date(Date.now()-30*60000).toISOString()
+    const {ctx,runs,task} = fixture({recovery:'agent',schedule:{kind:'repeat',n:1,unit:'days',at,maxLateMinutes}})
+    await ctx.runDueTask(task)
+    assert.equal(runs.length,maxLateMinutes?0:1)
+    assert.equal(task.status,'scheduled')
+    assert.equal(task.lastOutcome,maxLateMinutes?'skipped':'stopped')
+    assert.ok(Date.parse(task.schedule.at)>Date.now())
+    assert.equal(new Date(task.schedule.at).getMinutes(),new Date(at).getMinutes())
+  }
+})
+test('a busy conversation skips one occurrence, not the whole series',async()=>{
+  const {ctx,runs,task} = fixture({mode:'resume-full',sessionId:'busy',
+    schedule:{kind:'repeat',n:1,unit:'days',at:new Date().toISOString()}})
+  ctx.sessions = { transcriptMtime:Date.now, findSessionCwd:()=>null, activeSessionIds:()=>new Set(['busy']) }
+  await ctx.runDueTask(task)
+  assert.equal(runs.length,0)
+  assert.equal(task.status,'scheduled')
+  assert.equal(task.lastOutcome,'skipped')
+})
+test('an outdated editor cannot re-arm a task which already ran',async()=>{
+  const {task,call} = fixture({status:'succeeded',lastRunAt:new Date().toISOString()})
+  const result = await call('update',task.id,{prompt:'changed'},{status:'scheduled',lastRunAt:null})
+  assert.ok(result?.error)
+  assert.equal(task.status,'succeeded')
+})
+test('an unexpected launch error records a failure and preserves the next repeat',async()=>{
+  const {ctx,task} = fixture({schedule:{kind:'repeat',n:1,unit:'days',at:new Date().toISOString()}})
+  ctx.executor.runTask=async()=>{throw new Error('launch failed')}
+  await ctx.runDueTask(task)
+  assert.equal(task.lastOutcome,'failed')
+  assert.equal(task.status,'scheduled')
+  assert.ok(Date.parse(task.schedule.at)>Date.now())
+})

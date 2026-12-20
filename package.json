@@ -33,7 +33,8 @@
     },
     "nsis": {
       "oneClick": true,
-      "runAfterFinish": true
+      "runAfterFinish": true,
+      "artifactName": "Relay-Setup-${version}.${ext}"
     },
     "files": [
       "main.js",

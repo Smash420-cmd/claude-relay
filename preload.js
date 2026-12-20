@@ -22,7 +22,7 @@ contextBridge.exposeInMainWorld('relay', {
   claudeUsage:   () => ipcRenderer.invoke('relay:claude-usage'),
   claudeLogin:   () => ipcRenderer.invoke('relay:claude-login'),
   claudeLogout:      () => ipcRenderer.invoke('relay:claude-logout'),
-  update:      (id, patch) => ipcRenderer.invoke('relay:update', id, patch),
+  update:      (id, patch, expected) => ipcRenderer.invoke('relay:update', id, patch, expected),
   setupSkill:  () => ipcRenderer.invoke('relay:setup-skill'),
   onCtxAction: (cb) => ipcRenderer.on('relay:ctx-action', (_e, taskId, action) => cb(taskId, action)),
   statuslinePath:  () => ipcRenderer.invoke('relay:statusline-path'),

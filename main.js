@@ -252,15 +252,39 @@ async function dispatch(task, opts) {
   const claimed = store.updateTask(task.id, current => {
     if (current.status !== task.status || ['paused','running'].includes(current.status)) return null
     if (!opts.manual && (current.status !== 'scheduled' || scheduler.dueTime(current,settings) > Date.now())) return null
+    const s = current.schedule
+    if (!opts.manual && s?.kind === 'repeat' && s.maxLateMinutes > 0 &&
+        Date.now() - Date.parse(s.at) > s.maxLateMinutes * 60000) {
+      return { ...historyPatch(current,'skipped',null,s.at), lastIssue:'late',
+        schedule:{...s, at:scheduler.nextRepeat(s).toISOString()} }
+    }
     return { status:'running', lastRunAt:startedAt, lastIssue:null,
       ...(executor.isCodexModel(current.model) ? { lastCodexRunAt:startedAt } : {}) }
   })
   if (!claimed) return false
+  if (claimed.status !== 'running') { notifyChange(); return false }
   task = { ...claimed }
   const agentManaged = task.recovery === 'agent'
   notifyChange()
   // Interlinked live card (silent) — updated with the outcome when the run ends
   const ilCardId = await interlinked.taskStarted(task).catch(() => null)
+  try {
+    return await runClaimed(task, settings, startedAt, agentManaged, ilCardId)
+  } catch (err) {
+    running.delete(task.id)
+    console.error('[run]',task.id,err.message)
+    const failed = store.updateTask(task.id, current => {
+      if (current.status !== 'running') return null
+      const s = current.schedule
+      return { ...historyPatch(current,'failed',null,startedAt), lastIssue:'execution-error',
+        lastExitCode:null, lastLogPath:null, status:s?.kind === 'repeat' ? 'scheduled' : 'failed',
+        ...(s?.kind === 'repeat' ? {schedule:{...s,at:scheduler.nextRepeat(s).toISOString()}} : {}) }
+    })
+    if (failed) interlinked.taskFinished(ilCardId,task,{status:'failed',exitCode:null,logPath:null}).catch(()=>{})
+    notifyChange()
+  }
+}
+async function runClaimed(task, settings, startedAt, agentManaged, ilCardId) {
   function abandoned() {
     if (store.getTask(task.id)?.status === 'running') return false
     interlinked.taskFinished(ilCardId,task,{ status:'cancelled',exitCode:null,logPath:null }).catch(()=>{})
@@ -313,7 +337,12 @@ async function dispatch(task, opts) {
       if (sessions.activeSessionIds().has(task.sessionId)) {
         const mt = sessions.transcriptMtime(task.sessionId)
         if (mt && Date.now() - mt < 15 * 60e3) {
-          store.updateTask(task.id, { status: 'cancelled', lastExitCode: null })
+          const repeat = task.schedule?.kind === 'repeat'
+          store.updateTask(task.id, current => current.status === 'running' ? {
+            ...historyPatch(current,'skipped',null,startedAt), lastIssue:'busy-session',
+            lastExitCode:null, lastLogPath:null, status:repeat ? 'scheduled' : 'cancelled',
+            ...(repeat ? {schedule:{...task.schedule,at:scheduler.nextRepeat(task.schedule).toISOString()}} : {})
+          } : null)
           interlinked.taskFinished(ilCardId, task, {
             status: 'cancelled', exitCode: null, logPath: null,
             note: 'skipped — that session is active right now (someone is using it); resuming would collide and repeat work already underway',
@@ -325,7 +354,11 @@ async function dispatch(task, opts) {
         task = { ...task, forkSession: true }
         console.log(`[collision] ${task.id}: target session open but idle — forking`)
       }
-    } catch (e) { console.warn('[collision] check failed:', e.message) }
+    } catch (e) {
+      // Never fall through to launch if recording a collision failed.
+      console.warn('[collision] check failed:', e.message)
+      throw e
+    }
   }
   const runOpts = {
     command: settings.claudeCommand || 'claude',
@@ -587,7 +620,8 @@ ChatGPT login instead of Claude. Only pick one when the user asks for Codex/GPT 
 Codex runs ignore \`--chrome\`, and a Codex usage-limit stop is NOT auto-resumed (the reset clock
 Relay tracks is Claude's).
 
-For recurring work, schedule once with --every. Use --recovery agent if a separate
+For recurring work, schedule once with --every. For a time-sensitive repeat, use
+--max-late 30 to skip an occurrence over 30 minutes late and keep the next slot. Use --recovery agent if a separate
 supervisor owns retries. This prevents automatic fallback, login retry and limit
 continuations for this task. Keep the default for Relay-managed recovery.
 Use --key <unique-request-id> --json for submissions that might be retried. Reuse
@@ -873,17 +907,26 @@ function registerIpc() {
     store.updateTask(id, { status: 'scheduled' })
     notifyChange()
   })
-  ipcMain.handle('relay:update', async (_e, id, patch) => {
+  ipcMain.handle('relay:update', async (_e, id, patch, expected) => {
     const old = store.getTask(id)
     if (!old || old.status === 'running' || inFlight.has(id)) return { error:'Task unavailable or running.' }
+    if (expected && (old.status !== expected.status || old.lastRunAt !== expected.lastRunAt ||
+        JSON.stringify(old.schedule) !== JSON.stringify(expected.schedule))) return {error:'The task changed. Reopen the editor.'}
     const schedule = patch.schedule ? await resolveSchedule(patch,store.getSettings(),old.schedule) : old.schedule
     return queueChange(id, current => {
       if (current.status !== old.status || current.lastRunAt !== old.lastRunAt ||
           JSON.stringify(current.schedule) !== JSON.stringify(old.schedule)) return null
       const next = { ...current, ...patch, schedule, status:current.status === 'paused' ? 'paused' : 'scheduled' }
       if (next.mode !== 'fresh') next.sessionPolicy = 'keep'
+      else if (current.mode !== 'fresh' || current.schedule?.kind !== schedule.kind) {
+        if (schedule.kind === 'repeat') {
+          const days = schedule.n * ({ minutes:1/1440,hours:1/24,days:1,weeks:7 }[schedule.unit] || 1)
+          next.sessionPolicy = days >= 7 ? 'rolling:28d' : 'rolling:7d'
+        } else if (current.mode === 'fresh' && /^rolling:/.test(current.sessionPolicy)) next.sessionPolicy = 'keep'
+      }
       if (next.projectPath !== current.projectPath || next.mode !== current.mode ||
-          next.sessionId !== current.sessionId || executor.isCodexModel(next.model) !== executor.isCodexModel(current.model)) {
+          next.sessionId !== current.sessionId || next.sessionPolicy !== current.sessionPolicy ||
+          executor.isCodexModel(next.model) !== executor.isCodexModel(current.model)) {
         Object.assign(next,{rollSessionId:null, rollSessionStartedAt:null, resultSessionId:null, forkSession:false})
       }
       return next

@@ -169,6 +169,10 @@ function cmdSchedule(f) {
     const units = { m: 'minutes', h: 'hours', d: 'days', w: 'weeks' }
     repeat = { n: parseInt(m[1], 10), unit: units[m[2].toLowerCase()] }
   }
+  if (f['max-late'] != null) {
+    if (!repeat || !/^\d{1,6}$/.test(f['max-late'])) throw new Error('--max-late needs --every and minutes from 0 to 999999')
+    repeat.maxLateMinutes = Number(f['max-late'])
+  }
   const at = (repeat && !f.at)
     ? new Date(Date.now() + repeat.n * { minutes: 60e3, hours: 3600e3, days: 86400e3, weeks: 604800e3 }[repeat.unit]).toISOString()
     : resolveAt(f.at, db.settings)
@@ -390,6 +394,7 @@ try {
     console.log('  schedule --prompt "..." --model <claude-sonnet-5-5|claude-opus-5-5|gpt-6-luna|...> --effort <low|medium|high|xhigh|max|ultra(codex) — omit for Haiku> [--mode fresh|resume-full] [--resume <id|current>] [--at next-reset|+30m|<ISO>] [--every 30m|4h|1d|1w] [--cwd <path>] [--title "..."] [--chrome] [--no-fallback]')
   console.log('    --chrome           — give the run Claude-in-Chrome browser tools (off by default)')
   console.log('    --no-fallback      — on a usage limit, wait for the reset instead of retrying on the other provider')
+    console.log('    --max-late <min>   — skip late repeats, 0 keeps catch-up enabled')
     console.log('    --recovery agent   — no automatic retries, fallback or continuation for this job')
     console.log('    --key <unique-id>  — reuse the same task on an identical submission while retained')
     console.log('    --json             — print a machine-readable receipt')

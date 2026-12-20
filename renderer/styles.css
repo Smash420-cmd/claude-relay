@@ -198,3 +198,9 @@ input:focus, textarea:focus, select:focus { outline: none; border-color: var(--a
 .si-path { color: var(--subtle); font-size: 11px; font-family: ui-monospace, Consolas, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 2px; }
 .si-preview { color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .log-view { white-space: pre-wrap; word-break: break-word; font: 12px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace; background: #0a0d12; border: 1px solid var(--border); border-radius: 8px; padding: 12px; max-height: 60vh; overflow: auto; color: var(--subtle); }
+
+.late-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px; font-size:12px; margin-top:10px; color:var(--muted) }
+.late-row #f-late { width:85px; padding:5px 8px }
+.late-row label { margin:0 }
+.state .skipped,.skipped { color:var(--amber) }
+.modal { scroll-padding-bottom:78px }
