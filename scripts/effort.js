@@ -4,7 +4,7 @@
 // Lives in scripts/ (unpacked from the asar) with no Electron imports, so the installed relay.js CLI
 // can load it under plain node.
 // ponytail: name-pattern match, so future opus/fable ids are capped without a list update.
-const EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+const EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
 function effortPolicy(model) {
   if (model === 'claude-opus-5-5') return { def: 'medium', max: 'high' }
   if (/opus|fable/i.test(model || '')) return { def: null, max: 'high' }

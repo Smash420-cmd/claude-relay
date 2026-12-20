@@ -33,6 +33,7 @@ function findResultSession(taskStartMs) {
 
 const { EFFORT_ORDER, effortPolicy } = require('../scripts/effort')
 function effortFor(model, effort) {
+  if (/haiku/i.test(model || '')) return null
   const p = effortPolicy(model)
   if (!p) return effort || null
   if (!effort) return p.def
@@ -90,7 +91,7 @@ function fallbackFor(task, settings) {
   const model = toCodex ? settings.fallbackCodexModel : settings.fallbackClaudeModel
   if (!model) return null
   let effort = task.effort || null
-  if (!toCodex && effort === 'ultra') effort = 'max' // ultra is Codex-only
+  if (!toCodex && (effort === 'ultra' || effort === 'persistent')) effort = 'max'
   if (/haiku/i.test(model)) effort = null // Haiku rejects --effort
   return { ...task, model, effort, mode: 'fresh', sessionId: null, forkSession: false,
     prompt: FALLBACK_NOTE + (task.prompt || 'continue') }

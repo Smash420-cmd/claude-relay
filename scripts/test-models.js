@@ -6,30 +6,8 @@
 const { spawnSync } = require('child_process')
 const { buildArgs, buildCodexArgs, isCodexModel, scrubSecrets } = require('../src/executor')
 
-// Mirrors MODELS in renderer/app.js — keep both in step.
-const MODELS = [
-  { id: '',                           label: 'Default (no --model)', effort: ['low','medium','high','max'] },
-  { id: 'claude-opus-5-5',             label: 'Opus 5.5',                  effort: ['low','medium','high'] },
-  { id: 'claude-sonnet-5-5',           label: 'Sonnet 5.5',                effort: ['low','medium','high','xhigh','max'] },
-  { id: 'claude-sonnet-5',             label: 'Sonnet 5',                  effort: ['low','medium','high','xhigh','max'] },
-  { id: 'claude-haiku-4-5-20251001',   label: 'Haiku 4.5',                 effort: null },
-  { id: 'claude-fable-5-1',            label: 'Fable 5.1 (Max plan only)', effort: ['low','medium','high'] },
-  { id: 'claude-fable-5',              label: 'Fable 5 (Max plan only)',   effort: ['low','medium','high'] },
-  { id: 'gpt-6.1-sol',                 label: 'GPT-6.1 Sol',               effort: ['low','medium','high','xhigh','max','ultra'] },
-  { id: 'gpt-6-astra',                 label: 'GPT-6 Astra',               effort: ['low','medium','high','xhigh','max','ultra'] },
-  { id: 'gpt-6-sol',                   label: 'GPT-6 Sol',                 effort: ['low','medium','high','xhigh','max','ultra'] },
-  { id: 'gpt-6-luna',                  label: 'GPT-6 Luna',                effort: ['low','medium','high','xhigh','max'] },
-  { id: 'gpt-5.6-sol',                 label: 'GPT-5.6 Sol',               effort: ['low','medium','high','xhigh','max','ultra'] },
-  { id: 'gpt-5.6-terra',               label: 'GPT-5.6 Terra',             effort: ['low','medium','high','xhigh','max','ultra'] },
-  { id: 'gpt-5.6-luna',                label: 'GPT-5.6 Luna',              effort: ['low','medium','high','xhigh','max'] },
-  { id: 'gpt-5.5',                     label: 'GPT-5.5',                   effort: ['low','medium','high','xhigh'] },
-  { id: 'claude-opus-5',               label: 'Opus 5',                    effort: ['low','medium','high'] },
-  { id: 'claude-opus-4-8',            label: 'Opus 4.8',            effort: ['low','medium','high'] },
-  { id: 'claude-opus-4-7',            label: 'Opus 4.7',            effort: ['low','medium','high'] },
-  { id: 'claude-opus-4-6',            label: 'Opus 4.6',            effort: ['low','medium','high'] },
-  { id: 'claude-sonnet-4-6',          label: 'Sonnet 4.6',          effort: ['low','medium','high','max'] },
-  { id: 'claude-sonnet-4-5-20250929', label: 'Sonnet 4.5',          effort: ['low','medium','high','max'] },
-]
+const { BUNDLED: MODELS } = require('./models')
+const offline = process.argv.includes('--offline')
 
 const results = []
 
@@ -42,6 +20,16 @@ function run(model, effort) {
   const label = `${model || 'default'} / effort=${effort || 'default'}`
   process.stdout.write(`  testing ${label} ... `)
 
+  if (offline) {
+    const assert = require('node:assert/strict')
+    assert.equal(codex, MODELS.find(m=>m.id===model).group === 'Codex (OpenAI)')
+    if (model) assert.equal(args[args.indexOf(codex ? '-m' : '--model')+1],model)
+    if (effort) assert.ok(args.includes(codex ? 'model_reasoning_effort="'+effort+'"' : effort))
+    if (/haiku/i.test(model)) assert.ok(!args.includes('--effort'))
+    results.push({ label, ok:true })
+    console.log('ARGS OK')
+    return true
+  }
   const res = spawnSync(codex ? 'codex' : 'claude', args, {
     input: 'Reply with only the single word: ok',
     env: scrubSecrets(process.env),
