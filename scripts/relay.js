@@ -106,7 +106,7 @@ function findSessionCwd(id) {
 }
 function nextSessionReset(sessionStartTime) {
   const [h, m] = String(sessionStartTime || '02:00').split(':').map(n => parseInt(n, 10) || 0)
-  const d = new Date(); d.setHours(h + 5, m, 0, 0); if (d <= new Date()) d.setDate(d.getDate() + 1); return d
+  const d = new Date(); d.setHours((h + 5) % 24, m, 0, 0); if (d <= new Date()) d.setDate(d.getDate() + 1); return d
 }
 // resolve --at into an ISO string
 function resolveAt(at, settings) {

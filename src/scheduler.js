@@ -8,7 +8,7 @@ const DAYS = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Satur
 function nextSessionReset(sessionStartTime, from = new Date()) {
   const [h, m] = String(sessionStartTime || '02:00').split(':').map(n => parseInt(n, 10) || 0)
   const d = new Date(from)
-  d.setHours(h + 5, m, 0, 0)
+  d.setHours((h + 5) % 24, m, 0, 0)
   if (d <= from) d.setDate(d.getDate() + 1)
   return d
 }
@@ -107,25 +107,26 @@ function start({ intervalMs, getState, runDueTask, getTask }) {
       const due = tasks.filter(t => t.status === 'scheduled' && dueTime(t, settings) <= now)
         .sort((a, b) => dueTime(a, settings) - dueTime(b, settings))
       for (const t of due) {
-        if (codexHeld(t, lastCodex, settings, now)) {
-          if (!tick.codexLogged) { console.log(`[scheduler] codex task ${t.id} held until ${new Date(lastCodex + (settings.codexGapHours ?? 5) * 3600e3).toLocaleString()} (codex gap)`); tick.codexLogged = true }
-          continue
+        // A preceding run may have fallen back to Codex, or the next job may
+        // have been edited, paused or removed. Re-evaluate every gate together.
+        const live = getState()
+        const at = Date.now()
+        if (Date.parse(live.settings.holdUntil) > at) {
+          tick.wasHeld = true
+          break
         }
-        // The loop walks a snapshot, and runs are sequential: a task cancelled, deleted or edited
-        // while an earlier one ran must not start from its stale copy. Re-read it first.
-        // A run earlier in this tick can hit a usage limit and hold the queue: stop here, not after
-        // every remaining due task has also tried (and fallen back) one by one.
-        const hold = new Date(getState().settings.holdUntil || 0).getTime() || 0
-        if (hold > Date.now()) break
-        const cur = getTask ? getTask(t.id) : t
-        if (!cur || cur.status !== 'scheduled' || dueTime(cur, settings) > Date.now()) continue
-        if (catchUpHeld(dueTime(cur, settings), tick.releasedAt || 0, tick.lastCatchUp || 0)) break   // the rest wait for a later tick
-        if ((tick.releasedAt || 0) > 0 && dueTime(cur, settings) < tick.releasedAt) tick.lastCatchUp = Date.now()
-        // runDueTask returns false when it deferred without starting (cost guard): that must not
-        // take the Codex slot, or the deferred task holds every other Codex task back.
-        const runAt = Date.now()
+        const cur = getTask ? getTask(t.id) : live.tasks.find(item => item.id === t.id)
+        if (!cur || cur.status !== 'scheduled') continue
+        const dueAt = dueTime(cur, live.settings)
+        if (!Number.isFinite(dueAt) || dueAt > at) continue
+        lastCodex = Math.max(lastCodex, lastCodexStart(live.tasks))
+        if (codexHeld(cur, lastCodex, live.settings, at)) continue
+        if (catchUpHeld(dueAt, tick.releasedAt || 0, tick.lastCatchUp || 0, at)) continue
+        // A cost-guard deferral consumes neither a catch-up slot nor a Codex slot.
         const started = await runDueTask(cur)
-        if (isCodexModel(cur.model) && started !== false) { lastCodex = runAt; tick.codexLogged = false }
+        if (started === false) continue
+        if (dueAt < (tick.releasedAt || 0)) tick.lastCatchUp = at
+        if (isCodexModel(cur.model)) lastCodex = at
       }
     } catch (e) {
       console.error('[scheduler] tick error:', e && e.message)
