@@ -147,9 +147,14 @@ function parseFlags(argv) {
 }
 
 // ── commands ──
+function minutesArg(v) {
+  if (!/^\d{1,3}$/.test(String(v)) || +v < 1 || +v > 720) throw new Error('A time limit is 1 to 720 minutes')
+  return +v
+}
 function cmdSchedule(f) {
   if (!f.prompt) { console.error('error: --prompt is required'); process.exit(1) }
   if (f.recovery != null && !['agent','inherit'].includes(f.recovery)) throw new Error('Use --recovery agent or inherit')
+  const maxMinutes = f['max-minutes'] == null ? null : minutesArg(f['max-minutes'])
   if (f.key != null && (typeof f.key !== 'string' || !/^[\w.:-]{1,120}$/.test(f.key))) throw new Error('Use a short unique --key (letters, digits, _, ., : or -)')
   const codex = /^(gpt-|codex-|o\d)/i.test(f.model || '')
   if (codex && (f.resume === 'current' || f.session === 'current')) throw new Error('Use an explicit Codex session ID')
@@ -228,6 +233,7 @@ function cmdSchedule(f) {
     // Per-task opt-out of the Claude <-> Codex limit fallback (e.g. tests that must run on Claude).
     noFallback: f['no-fallback'] === true || f['no-fallback'] === 'true',
     recovery: f.recovery || 'inherit',
+    ...(maxMinutes ? { maxMinutes } : {}),
     sessionPolicy,
     schedule: repeat ? { kind: 'repeat', ...repeat, at } : { kind: 'once', at },
     status: 'scheduled',
@@ -260,7 +266,7 @@ function cmdSchedule(f) {
 function receipt(t) {
   return { id:t.id, status:t.status, model:t.model || null, at:t.schedule?.at || null,
     lastRunAt:t.lastRunAt || null, lastOutcome:t.lastOutcome || null,
-    resumeOf:t.resumeOf || null, recovery:t.recovery || 'inherit' }
+    resumeOf:t.resumeOf || null, recovery:t.recovery || 'inherit', maxMinutes:t.maxMinutes || 45 }
 }
 function cmdList(f) {
   const db = loadStore()
@@ -362,9 +368,24 @@ function runNowCopy(task, now = new Date()) {
   const { title, prompt, mode, sessionId, projectPath, model, effort, chrome, noFallback, sessionPolicy } = task
   return {
     id: uid(), title: `${title} (run now)`, prompt, mode, sessionId: mode === 'fresh' ? null : sessionId, projectPath, model, effort,
-    chrome, noFallback, recovery: task.recovery || 'inherit', sessionPolicy: mode === 'fresh' ? 'ephemeral' : sessionPolicy,
+    chrome, noFallback, recovery: task.recovery || 'inherit', ...(task.maxMinutes ? { maxMinutes: task.maxMinutes } : {}), sessionPolicy: mode === 'fresh' ? 'ephemeral' : sessionPolicy,
     schedule: { kind: 'once', at: now.toISOString() }, status: 'scheduled', createdAt: now.toISOString(),
   }
+}
+// How long one run of a task may take. Waiting in a queue is not counted (RELAY_WAIT_FILE, src/executor.js).
+function cmdLimit(id, minutes) {
+  if (!id || minutes == null) { console.error('error: limit needs a task id and minutes (1 to 720)'); process.exit(1) }
+  const n = minutesArg(minutes)
+  const title = withLock(() => {
+    const db = loadStore()
+    const t = db.tasks.find(x => x.id === id)
+    if (!t) return null
+    t.maxMinutes = n
+    saveStore(db)
+    return t.title
+  })
+  if (!title) { console.error('error: no task ' + id); process.exit(1) }
+  console.log(`✓ "${title}" may run ${n} min`)
 }
 function cmdRun(id) {
   if (!id) { console.error('error: run needs a task id'); process.exit(1) }
@@ -396,6 +417,7 @@ try {
   else if (cmd === 'resume') cmdPause(pos[1], false)
   else if (cmd === 'retime') cmdRetime(pos[1], f)
   else if (cmd === 'run') cmdRun(pos[1])
+  else if (cmd === 'limit') cmdLimit(pos[1], pos[2])
   else if (cmd === 'restart') cmdRestart()
   else if (cmd === 'log') cmdLog(pos[1])
   else {
@@ -405,11 +427,13 @@ try {
   console.log('    --chrome           — give the run Claude-in-Chrome browser tools (off by default)')
   console.log('    --no-fallback      — on a usage limit, wait for the reset instead of retrying on the other provider')
     console.log('    --max-late <min>   — skip late repeats, 0 keeps catch-up enabled')
+    console.log('    --max-minutes <n>  — stop a run after n minutes (default 45, at most 720); time in a queue is not counted')
     console.log('    --recovery agent   — no automatic retries, fallback or continuation for this job')
     console.log('    --key <unique-id>  — reuse the same task on an identical submission while retained')
     console.log('    --json             — print a machine-readable receipt')
     console.log('  list [--json]')
     console.log('  cancel <id>')
+    console.log('  limit <id> <minutes> — change how long one run of a task may take')
     console.log('  pause <id>           — stop a scheduled task firing, keeping it (resume <id> puts it back)')
     console.log('  resume <id>          — a repeat whose slot passed while paused moves to its next slot')
     console.log('  retime <id> --at <ISO|+30m|next-reset>  — move a task\'s next fire (repeats keep their interval)')

@@ -615,7 +615,8 @@ ChatGPT login instead of Claude. Only pick one when the user asks for Codex/GPT 
 Run \`node ${relayJs} models --json\` before choosing a model. This reads the local
 Codex catalogue when available. Use only listed effort levels. The bundled options
 include \`gpt-6.3-astra\`, \`gpt-6.2-astra\`, \`gpt-6.2-sol\` and \`gpt-6.1-terra\`.
-Persistent effort is opt-in on supported models and does not extend Relay’s 45-minute timeout.
+Persistent effort is opt-in on supported models and does not extend the time limit of a run: 45 minutes, or --max-minutes <1-720>.
+Time spent waiting in a queue does not count while the queue touches the file named in RELAY_WAIT_FILE.
 
 Codex runs ignore \`--chrome\`, and a Codex usage-limit stop is NOT auto-resumed (the reset clock
 Relay tracks is Claude's).
@@ -871,6 +872,7 @@ function registerIpc() {
       chrome: !!input.chrome,
       noFallback: !!input.noFallback,
       recovery: input.recovery === 'agent' ? 'agent' : 'inherit',
+      ...(executor.validMaxMinutes(input.maxMinutes) ? { maxMinutes: input.maxMinutes } : {}),
       sessionPolicy,
       schedule,
       status: 'scheduled',

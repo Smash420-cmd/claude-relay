@@ -198,3 +198,55 @@ test('session lookup and CLI resume current use the same selected Claude profile
   const receipt=run(require.resolve('../scripts/relay.js'),'schedule','--model','claude-sonnet-5-5','--effort','high','--at','+20m','--prompt','test','--resume','current')
   assert.match(receipt.stdout,/session second/)
 })
+
+// ── the time limit of a run ──
+const executor = require('../src/executor')
+test('a run gets 45 minutes, or its own limit, and a resume keeps it',()=>{
+  assert.equal(executor.maxMinutesFor({}),45)
+  assert.equal(executor.maxMinutesFor({maxMinutes:90}),90)
+  for (const bad of [0,-5,721,'90',NaN]) assert.equal(executor.maxMinutesFor({maxMinutes:bad}),45)
+  assert.equal(executor.resumeTaskFor({id:'a',title:'T',maxMinutes:90},'x',1,'b','now').maxMinutes,90)
+  assert.ok(!('maxMinutes' in executor.resumeTaskFor({id:'a',title:'T'},'x',1,'b','now')))
+})
+test('time in a queue is not counted, but a waiter that stopped touching its file does not pause for ever',t=>{
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(),'relay-wait-')), f = path.join(dir,'w'), M = 60000
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
+  const touch = at => { fs.writeFileSync(f,''); fs.utimesSync(f,at/1000,at/1000) }
+  const up = executor.runClock(10*M,f,0)
+  assert.equal(up(9*M),false)
+  for (let m=10;m<=60;m++) { touch(m*M); assert.equal(up(m*M),false) }        // 51 minutes in the queue
+  assert.equal(up(60.5*M),false)                                              // touched half a minute ago: still waiting
+  assert.equal(up(61.6*M),true)                                               // no touch for over a minute: the clock runs again
+  const stuck = executor.runClock(10*M,f,0)
+  for (let m=1;m<730;m++) { touch(m*M); assert.equal(stuck(m*M),false) }
+  touch(730*M); assert.equal(stuck(730*M),true)                               // 12 hours of waiting is the end of it
+})
+test('a run over its limit is stopped, a run in a queue goes on, and the run is told where the wait file is',{timeout:60000},async t=>{
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(),'relay-run-'))
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200}))
+  const js = path.join(dir,'fake.js'); const cmd = path.join(dir,process.platform==='win32'?'fake.cmd':'fake.sh')
+  fs.writeFileSync(js,`const fs=require('fs');const f=process.env.RELAY_WAIT_FILE;const q=process.env.FAKE_QUEUE;if(q){fs.writeFileSync(f,'')}setTimeout(()=>{console.log('finished');process.exit(0)},q?4000:20000)`)
+  fs.writeFileSync(cmd,process.platform==='win32'?`@node "${js}"\r\n`:`#!/bin/sh\nexec node "${js}"\n`); if (process.platform!=='win32') fs.chmodSync(cmd,0o755)
+  // the real executor, with a log folder of its own instead of the app's
+  const paths = require('../src/paths'), at = require.resolve('../src/executor'), was = paths.logsDir, had = require.cache[at]
+  delete require.cache[at]; paths.logsDir = () => path.join(dir,'logs'); const real = require('../src/executor'); paths.logsDir = was; require.cache[at] = had
+  const run = id => real.runTask({id,prompt:'x',mode:'fresh',maxMinutes:1/60},{command:cmd,cwd:dir,tickMs:100})
+  const t0 = Date.now(), late = await run('limit-test')
+  assert.equal(late.status,'failed'); assert.ok(Date.now()-t0<15000); assert.match(fs.readFileSync(late.logPath,'utf8'),/\[timeout\]/)
+  process.env.FAKE_QUEUE='1'; t.after(()=>{delete process.env.FAKE_QUEUE})
+  const queued = await run('queue-test')
+  assert.equal(queued.status,'succeeded')
+})
+test('the CLI sets a limit and changes it later',t=>{
+  const home = fs.mkdtempSync(path.join(require('os').tmpdir(),'relay-cli-'))
+  t.after(()=>fs.rmSync(home,{recursive:true,force:true}))
+  const cli = (...a)=>require('child_process').spawnSync(process.execPath,[require.resolve('../scripts/relay.js'),...a],{
+    encoding:'utf8',env:{...process.env,HOME:home,USERPROFILE:home,APPDATA:home,XDG_CONFIG_HOME:home}})
+  const mk = (...x)=>cli('schedule','--prompt','p','--model','gpt-5.5','--effort','high','--at','+5m',...x,'--json')
+  const id = JSON.parse(mk('--max-minutes','90').stdout).id
+  const read = ()=>JSON.parse(cli('list','--json').stdout).find(x=>x.id===id).maxMinutes
+  assert.equal(read(),90)
+  assert.equal(cli('limit',id,'120').status,0); assert.equal(read(),120)
+  for (const bad of ['0','721','abc','1.5']) { assert.notEqual(cli('limit',id,bad).status,0); assert.notEqual(mk('--max-minutes',bad).status,0) }
+  assert.notEqual(cli('limit','nope','60').status,0); assert.equal(read(),120)
+})

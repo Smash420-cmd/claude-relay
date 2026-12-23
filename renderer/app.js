@@ -311,7 +311,7 @@ function taskRow(t) {
     ['failed','stopped','interrupted'].includes(t.status) && !codex ? btn('resume','Resume at reset'):'',
     !active(t) && t.status!=='succeeded' ? btn('retry','Re-arm'):'',
     !running ? btn('edit','Edit'):'', scheduled ? btn('cancel','Cancel'):'',btn('delete','Delete')].join('')
-  const info = [modeText(t), t.projectPath, t.id, t.noFallback ? 'Provider locked':'',
+  const info = [modeText(t), t.projectPath, t.id, t.noFallback ? 'Provider locked':'', t.maxMinutes ? 'At most '+t.maxMinutes+' min':'',
     t.recovery === 'agent' ? 'Agent handles recovery':'Recovery follows settings',
     t.lastFallbackModel && 'Fallback '+t.lastFallbackModel, t.resetHint && 'Reset '+t.resetHint].filter(Boolean).join(' · ')
   const runs = (t.history || []).map(h=>'<li><time>'+esc(fmtWhen(h.at))+'</time><b class="'+esc(h.outcome)+'">'+esc(h.outcome)+'</b>'+esc(h.model || 'CLI default')+'</li>').join('')
