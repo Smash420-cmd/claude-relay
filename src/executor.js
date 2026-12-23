@@ -112,6 +112,7 @@ function resumeTaskFor(task, at, resumeCount, id, nowIso) {
     noFallback: !!task.noFallback,
     recovery: task.recovery || 'inherit',
     chrome: !!task.chrome,
+    ...(validMaxMinutes(task.maxMinutes) ? { maxMinutes: task.maxMinutes } : {}),
     schedule: { kind: 'once', at },
     status: 'scheduled',
     createdAt: nowIso,
@@ -203,6 +204,26 @@ function killTree(child) {
   }
 }
 
+// A run is stopped after 45 minutes, or after the task's own maxMinutes (up to 720).
+const DEFAULT_MAX_MINUTES = 45
+const validMaxMinutes = (n) => Number.isFinite(n) && n > 0 && n <= 720
+const maxMinutesFor = (task) => validMaxMinutes(task.maxMinutes) ? task.maxMinutes : DEFAULT_MAX_MINUTES
+// Time spent waiting in a queue does not count. The run gets RELAY_WAIT_FILE in its environment; whatever it waits for
+// touches that file at least once a minute. No fresh touch = working time, so a waiter that dies stops the pause.
+// Returns tick(now) -> true once the working time is used up, or 12 h of waiting on top of it.
+const WAIT_FRESH_MS = 60_000
+const MAX_WAIT_MS = 12 * 3600_000
+function runClock(limitMs, waitFile, start = Date.now()) {
+  let worked = 0, last = start
+  return (now = Date.now()) => {
+    let touched = 0
+    try { touched = fs.statSync(waitFile).mtimeMs } catch {}
+    if (!touched || now - touched > WAIT_FRESH_MS) worked += now - last
+    last = now
+    return worked >= limitMs || now - start >= limitMs + MAX_WAIT_MS
+  }
+}
+
 // Runs the task. Resolves { exitCode, status, logPath, resetHint }.
 // opts: { command, cwd, onStart(child) }
 function runTask(task, opts = {}) {
@@ -220,12 +241,16 @@ function runTask(task, opts = {}) {
     const args = codex ? buildCodexArgs(task, opts) : buildArgs(task, { ...opts, assignSessionId })
     logStream.write(`# Relay run @ ${new Date().toISOString()}\n$ ${command} ${args.join(' ')}\n# cwd: ${opts.cwd || process.cwd()}\n# prompt (via stdin): ${promptText.slice(0, 300)}\n\n`)
 
+    const maxMinutes = maxMinutesFor(task)
+    const waitFile = path.join(dir, `${task.id}.waiting`)
+    try { fs.unlinkSync(waitFile) } catch {}
     const taskStartMs = Date.now()
     let output = ''
     let codexSessionId = null
     let child
     try {
       const spawnEnv = codex ? scrubSecrets(process.env) : configDirEnv(scrubSecrets(process.env))
+      spawnEnv.RELAY_WAIT_FILE = waitFile
       if (process.platform === 'win32') {
         spawnEnv.SystemRoot = spawnEnv.SystemRoot || 'C:\\Windows'
         spawnEnv.ComSpec    = spawnEnv.ComSpec    || 'C:\\Windows\\System32\\cmd.exe'
@@ -259,7 +284,7 @@ function runTask(task, opts = {}) {
     child.stderr && child.stderr.on('data', d => { const s = d.toString(); append(s); logStream.write(s) })
 
     child.on('error', err => {
-      clearTimeout(timeout)
+      clearInterval(timeout)
       if (!logStream.writableEnded) {
         logStream.write(`\n[error] ${err.message}\n`)
         logStream.end()
@@ -267,20 +292,24 @@ function runTask(task, opts = {}) {
       resolve({ exitCode: -1, status: 'failed', logPath, resetHint: null })
     })
 
-    // Hard timeout — if the process doesn't exit within 45 min, kill it.
+    // Hard timeout — a process that is still there when its time is up is killed.
     // Prevents the scheduler from blocking forever on a hung task (e.g. Claude Code
     // pausing for user input after hitting a session limit with stdin already closed).
-    const timeout = setTimeout(() => {
+    const timeUp = runClock(maxMinutes * 60_000, waitFile, taskStartMs)
+    const timeout = setInterval(() => {
+      if (!timeUp()) return
+      clearInterval(timeout)
       killTree(child)
       if (!logStream.writableEnded) {
-        logStream.write('\n\n[timeout] process exceeded 45 min — killed\n')
+        logStream.write('\n\n[timeout] process exceeded ' + maxMinutes + ' min — killed\n')
         logStream.end()
       }
       resolve({ exitCode: -1, status: 'failed', logPath, resetHint: null })
-    }, 45 * 60 * 1000)
+    }, opts.tickMs || 5000)
 
     child.on('close', code => {
-      clearTimeout(timeout)
+      clearInterval(timeout)
+      try { fs.unlinkSync(waitFile) } catch {}
       const limit = detectLimit(output)
       let status = code === 0 ? 'succeeded' : 'failed'
       if (limit.stopped) status = 'stopped'
@@ -303,4 +332,4 @@ function runTask(task, opts = {}) {
   })
 }
 
-module.exports = { isNotLoggedIn, runTask, buildArgs, effortFor, effortPolicy, EFFORT_ORDER, buildCodexArgs, isCodexModel, fallbackFor, resumeTaskFor, detectLimit, isSecretEnv, scrubSecrets, configDirEnv, killTree }
+module.exports = { validMaxMinutes, maxMinutesFor, runClock, isNotLoggedIn, runTask, buildArgs, effortFor, effortPolicy, EFFORT_ORDER, buildCodexArgs, isCodexModel, fallbackFor, resumeTaskFor, detectLimit, isSecretEnv, scrubSecrets, configDirEnv, killTree }
