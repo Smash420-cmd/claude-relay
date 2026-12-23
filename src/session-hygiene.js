@@ -36,16 +36,26 @@ function rollingDays(policy) {
   return m ? parseInt(m[1], 10) : null
 }
 
+// Did a tasks/*.md file named in the prompt change since the standing session began?
+// A resumed session believes it already knows its brief and works from memory, so an edit
+// never reached it until rotation (23 Dec 2026: the ops digest ran an old command for a day).
+function briefChanged(task) {
+  const files = String(task.prompt || '').match(/(?:[A-Za-z]:)?[\\/][^\s"'`<>|]*[\\/]tasks[\\/][^\s"'`<>|]+?\.md\b/g) || []
+  return files.some(f => {
+    try { return fs.statSync(f).mtimeMs > (task.rollSessionStartedAt || 0) } catch { return false }
+  })
+}
+
 // Pre-run: for rolling tasks with a live session younger than N days,
-// convert this run into a resume of that session.
+// convert this run into a resume of that session, unless its brief has changed.
 function beforeRun(task) {
   const days = rollingDays(task.sessionPolicy)
   if (!days || !task.rollSessionId) return task
   const age = Date.now() - (task.rollSessionStartedAt || 0)
-  if (age < days * 86400e3) {
+  if (age < days * 86400e3 && !briefChanged(task)) {
     return { ...task, mode: 'resume-full', sessionId: task.rollSessionId }
   }
-  return task // rotation due — run stays fresh; afterRun swaps the session in
+  return task // rotation due or brief changed — run stays fresh; afterRun swaps the session in
 }
 
 // Post-run: enforce the policy. Returns a patch to persist on the task (or null).
@@ -60,7 +70,8 @@ function afterRun(task, res) {
     if (res.resultSessionId !== task.rollSessionId) {
       // New session took over (first run or rotation) — retire the old transcript
       if (task.rollSessionId) deleteTranscript(task.rollSessionId)
-      return { rollSessionId: res.resultSessionId, rollSessionStartedAt: Date.now() }
+      // Start of the run, not its end: a brief edited while it ran must count as newer
+      return { rollSessionId: res.resultSessionId, rollSessionStartedAt: Date.parse(task.lastRunAt) || Date.now() }
     }
   }
   return null

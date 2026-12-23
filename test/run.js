@@ -855,6 +855,33 @@ check('exit paths: each app.exit( is preceded by startupLog, then app.relaunch, 
   })
 }
 
+// ── rolling sessions — a job whose brief changed must not work from memory ─────
+{
+  const fs = require('fs'), os = require('os'), path = require('path')
+  const hygiene = require('../src/session-hygiene')
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'relay-brief-')), 'tasks')
+  fs.mkdirSync(dir)
+  const brief = path.join(dir, 'digest.md'), now = Date.now()
+  fs.writeFileSync(brief, 'x')
+  const edited = ms => fs.utimesSync(brief, ms / 1000, ms / 1000)
+  const task = { mode: 'fresh', sessionPolicy: 'rolling:7d', rollSessionId: 's1', rollSessionStartedAt: now - DAY,
+    prompt: `Read ${brief.replace(/\\/g, '/')} and follow it exactly.` }
+  const mode = t => hygiene.beforeRun(t).mode
+  check('rolling: brief older than the session resumes it', () => { edited(now - 2 * DAY); assert.strictEqual(mode(task), 'resume-full') })
+  check('rolling: brief edited since the session began starts fresh', () => { edited(now - DAY / 2); assert.strictEqual(mode(task), 'fresh') })
+  check('rolling: a backslash path counts too', () => assert.strictEqual(mode({ ...task, prompt: `Run ${brief} exactly. Read only.` }), 'fresh'))
+  check('rolling: missing brief or none named still resumes', () => {
+    assert.strictEqual(mode({ ...task, prompt: 'Read C:/nowhere/tasks/gone.md' }), 'resume-full')
+    assert.strictEqual(mode({ ...task, prompt: 'Post the pin' }), 'resume-full')
+  })
+  check('rolling: a brief edited during the first run is newer than its session', () => {
+    const t = { ...task, rollSessionId: null, lastRunAt: new Date(now - 60000).toISOString() }
+    const next = { ...t, ...hygiene.afterRun(t, { status: 'succeeded', resultSessionId: 's2' }) }
+    edited(now - 30000); assert.strictEqual(mode(next), 'fresh')
+    edited(now - 90000); assert.strictEqual(mode(next), 'resume-full')
+  })
+}
+
 // ── report ────────────────────────────────────────────────────────────────────
 ;(async () => {
   for (const [name, fn] of asyncChecks) {
