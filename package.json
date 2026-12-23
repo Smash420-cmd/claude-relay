@@ -1,6 +1,6 @@
 {
   "name": "claude-relay",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "description": "Schedule recurring Claude Code and Codex jobs, track runs and control recovery.",
   "main": "main.js",
   "author": "Patrick",
